@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json;
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.Sockets;
@@ -48,14 +49,27 @@ public class ApiTests
             Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("messages/classify",new[]{"1234"})).StatusCode);
             Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync("messages/classify",new[]{"purchase"})).StatusCode);
             Assert.Empty((await client.GetFromJsonAsync<object[]>("transactions"))!);
-            var purchase = new { type = "PURCHASE", amount = 45, currency = "SAR", merchant = "Test", transactionDate = DateTime.UtcNow, source = "SMS", confidence = 1, messageHash = "test-message" };
+            var opening = new { name = "Synthetic", initialBalance = 1000m, currency = "SAR" };
+            (await client.PostAsJsonAsync("wallets", opening)).EnsureSuccessStatusCode();
+            var purchase = new { type = "PURCHASE", amount = 45, fee = 5, totalDebit = 1, currency = "SAR", merchant = "Test", transactionDate = DateTime.UtcNow, source = "SMS", confidence = 1, messageHash = "test-message" };
             for (var i=0; i<2; i++)
                 (await client.PostAsJsonAsync("transactions/detected", purchase)).EnsureSuccessStatusCode();
             Assert.Single((await client.GetFromJsonAsync<object[]>("transactions"))!);
+            var posted = Assert.Single((await client.GetFromJsonAsync<JsonElement[]>("transactions"))!);
+            Assert.Equal(50m, posted.GetProperty("totalDebit").GetDecimal());
+            Assert.Equal(5m, posted.GetProperty("fee").GetDecimal());
+            (await client.PostAsJsonAsync("wallets", opening)).EnsureSuccessStatusCode();
+            var wallet = Assert.Single((await client.GetFromJsonAsync<JsonElement[]>("wallets"))!);
+            Assert.Equal(950m, wallet.GetProperty("currentBalance").GetDecimal());
             var bill = new { title="Bill", category="Utilities", amount=100, currency="SAR", frequency="OneTime", startDate=DateTime.UtcNow, dueDate=DateTime.UtcNow.AddDays(2), isRecurring=false, autoRenew=false, reference="sms:test-bill" };
             for (var i=0; i<2; i++)
                 (await client.PostAsJsonAsync("commitments", bill)).EnsureSuccessStatusCode();
-            Assert.Single((await client.GetFromJsonAsync<object[]>("commitments"))!);
+            var invoice = Assert.Single((await client.GetFromJsonAsync<JsonElement[]>("commitments"))!);
+            var path = $"commitments/{invoice.GetProperty("id").GetGuid()}/mark-paid";
+            Assert.Equal(HttpStatusCode.NotFound,
+                (await client.PostAsJsonAsync(path, new { transactionId = Guid.NewGuid() })).StatusCode);
+            (await client.PostAsJsonAsync(path, new { transactionId = posted.GetProperty("id").GetGuid() })).EnsureSuccessStatusCode();
+            Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(path, new { })).StatusCode);
             Assert.Single((await client.GetFromJsonAsync<object[]>("transactions"))!);
         }
         finally { if (!server.HasExited) { server.Kill(); await server.WaitForExitAsync(); } }

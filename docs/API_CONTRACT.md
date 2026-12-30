@@ -104,3 +104,9 @@ Public means no JWT required. Auth routes validate credentials, tickets or codes
 | Wallets | `GET /api/wallets` | JWT |
 | Wallets | `POST /api/wallets` | JWT |
 | Wallets | `PUT /api/wallets/{id:guid}` | JWT |
+
+## Phase 1.11 · ledger integrity
+- Transaction writes derive direction and totals on the server. Client totals are ignored. Responses include stored fee, direction and totals. Historical rows are not backfilled.
+- POST /api/transactions/detected accepts an optional messageHash (up to 256 UTF-16 units). Reuse the same nonblank hash per owner on retries. Blank hashes provide no deduplication. Negative fees return 400.
+- POST /api/commitments/{id}/mark-paid returns 404 for unknown or foreign transaction or occurrence references and 409 for an already paid one-time commitment or specified paid occurrence. For recurring retries always send the original occurrenceId. Omitting it selects the next pending occurrence. No wallet debit is introduced.
+- Concurrent updates can return 409. Refresh and reconcile before retrying. Detected writes attempt up to three saves after reloading on contention.

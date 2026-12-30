@@ -271,11 +271,18 @@ internal static class CommitmentEndpoints
 
             var now = DateTime.UtcNow;
 
+            if (commitment.IsPaid) return Results.Conflict();
+            if (req.TransactionId is Guid transactionId &&
+                !await db.Transactions.AnyAsync(t => t.Id == transactionId && t.UserId == userId.Value))
+                return Results.NotFound();
+
             // Find occurrence to mark as paid
             CommitmentOccurrence? occurrence = null;
             if (req.OccurrenceId.HasValue)
             {
                 occurrence = commitment.Occurrences.FirstOrDefault(o => o.Id == req.OccurrenceId.Value);
+                if (occurrence == null) return Results.NotFound();
+                if (occurrence.Status == OccurrenceStatus.Paid) return Results.Conflict();
             }
             else
             {
@@ -304,7 +311,7 @@ internal static class CommitmentEndpoints
                     Status = OccurrenceStatus.Paid,
                     PaidAt = now
                 };
-                commitment.Occurrences.Add(occurrence);
+                db.CommitmentOccurrences.Add(occurrence);
             }
 
             if (commitment.IsRecurring)
@@ -313,7 +320,7 @@ internal static class CommitmentEndpoints
                 commitment.IsPaid = false;
 
                 // Add next pending occurrence
-                commitment.Occurrences.Add(new CommitmentOccurrence
+                db.CommitmentOccurrences.Add(new CommitmentOccurrence
                 {
                     CommitmentId = commitment.Id,
                     ExpectedDate = commitment.NextDueDate,

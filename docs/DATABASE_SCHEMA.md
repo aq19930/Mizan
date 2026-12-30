@@ -35,3 +35,7 @@ Phase 2 design candidates include a durable session and recovery store, a bounde
 5. Reconcile owner counts, wallet balances, fees, payment links and commitments. Keep prior storage available under the approved recovery plan until sign-off.
 
 Phase 1 removes automatic relational schema creation. Explicit migration mode is restricted to SQL Server. No database was migrated. EF InMemory is limited to Testing and cannot establish relational behavior.
+
+## Phase 1.11 · SQL Server
+InitialCreate now avoids cascade paths through Wallets and Transactions for empty databases. LedgerIntegrity reapplies both foreign keys for earlier installations. EF clears tracked optional occurrence links on transaction deletion. The database blocks dangling links. Wallet balance and timestamp plus commitment update time participate in optimistic concurrency.
+The new filtered unique index covers (UserId, RawMessageHash) for non-null hashes. The migration stops on duplicate or oversized legacy values. Review separately before rollout. No automatic cleanup, historical balance repair or live upgrade. Only fresh synthetic LocalDB schemas were exercised. Existing data and PostgreSQL remain unverified.

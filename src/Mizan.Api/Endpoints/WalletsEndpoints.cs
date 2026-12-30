@@ -52,7 +52,7 @@ internal static class WalletsEndpoints
                 var bal = existingWallet.InitialBalance;
                 foreach (var tx in existingWallet.Transactions)
                 {
-                    bal = balanceEngine.CalculateNewBalance(bal, tx.TransactionType, tx.Amount);
+                    bal = balanceEngine.CalculateNewBalance(bal, tx.TransactionType, tx.Amount, tx.Fee);
                 }
                 existingWallet.CurrentBalance = bal;
 

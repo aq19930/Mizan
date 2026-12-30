@@ -50,6 +50,16 @@ public class MizanDbContext : DbContext
         modelBuilder.Entity<Transaction>()
             .HasIndex(t => t.NormalizedMerchant);
 
+        modelBuilder.Entity<Transaction>().Property(t => t.RawMessageHash).HasMaxLength(256);
+        modelBuilder.Entity<Transaction>()
+            .HasIndex(t => new { t.UserId, t.RawMessageHash })
+            .IsUnique()
+            .HasFilter("\"RawMessageHash\" IS NOT NULL");
+
+        modelBuilder.Entity<Wallet>().Property(w => w.CurrentBalance).IsConcurrencyToken();
+        modelBuilder.Entity<Wallet>().Property(w => w.LastUpdated).IsConcurrencyToken();
+        modelBuilder.Entity<FinancialCommitment>().Property(c => c.UpdatedAt).IsConcurrencyToken();
+
         // Commitment indexes
         modelBuilder.Entity<FinancialCommitment>()
             .HasIndex(c => c.UserId);
@@ -152,7 +162,7 @@ public class MizanDbContext : DbContext
             .HasOne(o => o.ActualTransaction)
             .WithOne(t => t.CommitmentOccurrence)
             .HasForeignKey<CommitmentOccurrence>(o => o.ActualTransactionId)
-            .OnDelete(DeleteBehavior.SetNull);
+            .OnDelete(DeleteBehavior.ClientSetNull);
 
         // AI Conversation & Message indexes
         modelBuilder.Entity<AIConversation>()

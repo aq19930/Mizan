@@ -17,3 +17,6 @@ Initial extraction revealed a shared commitment mapper dependency. The mapper is
 Phase 0 reference results were 85 Flutter tests, clean Dart analysis and successful Android debug assembly. Notification initialization warnings occurred in widget tests. No iOS, Docker, live SQL or external delivery result is inferred.
 
 [Task register](TASKS.md) · [Security](SECURITY.md) · [Product requirements](PRD.md)
+
+## 2026-12-30 · 1.11 · local review
+- Address DB-01/02, SEC-02, FIN-001/003/007/009/011. See API_CONTRACT and DATABASE_SCHEMA for client and migration requirements. Independent review pending.

@@ -402,6 +402,7 @@ namespace Mizan.Infrastructure.Migrations
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<DateTime>("UpdatedAt")
+                        .IsConcurrencyToken()
                         .HasColumnType("datetime2");
 
                     b.Property<Guid>("UserId")
@@ -594,7 +595,8 @@ namespace Mizan.Infrastructure.Migrations
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("RawMessageHash")
-                        .HasColumnType("nvarchar(max)");
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
 
                     b.Property<string>("RecipientName")
                         .HasColumnType("nvarchar(max)");
@@ -653,6 +655,10 @@ namespace Mizan.Infrastructure.Migrations
                     b.HasIndex("UserId");
 
                     b.HasIndex("WalletId");
+
+                    b.HasIndex("UserId", "RawMessageHash")
+                        .IsUnique()
+                        .HasFilter("\"RawMessageHash\" IS NOT NULL");
 
                     b.ToTable("Transactions");
                 });
@@ -760,6 +766,7 @@ namespace Mizan.Infrastructure.Migrations
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<decimal>("CurrentBalance")
+                        .IsConcurrencyToken()
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
 
@@ -768,6 +775,7 @@ namespace Mizan.Infrastructure.Migrations
                         .HasColumnType("decimal(18,2)");
 
                     b.Property<DateTime>("LastUpdated")
+                        .IsConcurrencyToken()
                         .HasColumnType("datetime2");
 
                     b.Property<string>("Name")
@@ -827,8 +835,7 @@ namespace Mizan.Infrastructure.Migrations
                 {
                     b.HasOne("Mizan.Domain.Entities.Transaction", "ActualTransaction")
                         .WithOne("CommitmentOccurrence")
-                        .HasForeignKey("Mizan.Domain.Entities.CommitmentOccurrence", "ActualTransactionId")
-                        .OnDelete(DeleteBehavior.SetNull);
+                        .HasForeignKey("Mizan.Domain.Entities.CommitmentOccurrence", "ActualTransactionId");
 
                     b.HasOne("Mizan.Domain.Entities.FinancialCommitment", "Commitment")
                         .WithMany("Occurrences")
@@ -893,7 +900,7 @@ namespace Mizan.Infrastructure.Migrations
                     b.HasOne("Mizan.Domain.Entities.Wallet", "Wallet")
                         .WithMany("Transactions")
                         .HasForeignKey("WalletId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
                     b.Navigation("Category");

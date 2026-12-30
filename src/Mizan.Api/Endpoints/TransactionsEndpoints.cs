@@ -10,6 +10,13 @@ namespace Mizan.Api.Endpoints;
 
 internal static class TransactionsEndpoints
 {
+    private static void SetTotals(Transaction t, IBalanceEngine engine)
+    {
+        t.Direction = engine.GetDirection(t.TransactionType);
+        t.TotalDebit = t.Direction == TransactionDirection.Out ? t.Amount + t.Fee : 0m;
+        t.TotalCredit = t.Direction == TransactionDirection.In ? t.Amount : 0m;
+    }
+
     internal static void MapTransactionsEndpoints(this IEndpointRouteBuilder routes)
     {
         // -----------------------------------------------------------------------------
@@ -60,7 +67,9 @@ internal static class TransactionsEndpoints
                     t.IsVerified,
                     t.Notes,
                     t.ReferenceNumber,
-                    t.CreatedAt
+                    t.CreatedAt,
+                    Fee: t.Fee, TotalDebit: t.TotalDebit, TotalCredit: t.TotalCredit,
+                    Direction: t.Direction.ToString().ToUpperInvariant()
                 ))
                 .ToListAsync();
 
@@ -100,6 +109,7 @@ internal static class TransactionsEndpoints
                 CreatedAt = DateTime.UtcNow
             };
 
+            SetTotals(transaction, balanceEngine);
             db.Transactions.Add(transaction);
 
             wallet.CurrentBalance = balanceEngine.CalculateNewBalance(wallet.CurrentBalance, transaction.TransactionType, transaction.Amount);
@@ -128,7 +138,9 @@ internal static class TransactionsEndpoints
                 transaction.IsVerified,
                 transaction.Notes,
                 transaction.ReferenceNumber,
-                transaction.CreatedAt
+                transaction.CreatedAt,
+                Fee: transaction.Fee, TotalDebit: transaction.TotalDebit, TotalCredit: transaction.TotalCredit,
+                Direction: transaction.Direction.ToString().ToUpperInvariant()
             ));
         }).RequireAuthorization();
 
@@ -154,200 +166,218 @@ internal static class TransactionsEndpoints
 
             if (req.Amount <= 0) return Results.BadRequest("Amount must be greater than zero.");
 
-            // Idempotency check with MessageHash
-            if (!string.IsNullOrEmpty(req.MessageHash))
-            {
-                var existing = await db.Transactions
-                    .Include(t => t.Category)
-                    .FirstOrDefaultAsync(t => t.UserId == userId.Value && t.RawMessageHash == req.MessageHash);
-                if (existing != null)
-                {
-                    return Results.Ok(new TransactionResponse(
-                        existing.Id,
-                        existing.WalletId,
-                        (int)existing.TransactionType,
-                        existing.Amount,
-                        existing.Currency,
-                        existing.Merchant,
-                        existing.NormalizedMerchant,
-                        existing.CategoryId,
-                        existing.Category?.NameAr,
-                        existing.Category?.NameEn,
-                        existing.Category?.Icon,
-                        existing.Category?.ColorHex,
-                        existing.TransactionDate,
-                        (int)existing.Source,
-                        existing.Confidence,
-                        existing.IsVerified,
-                        existing.Notes,
-                        existing.ReferenceNumber,
-                        existing.CreatedAt
-                    ));
-                }
-            }
+            var hash = string.IsNullOrWhiteSpace(req.MessageHash) ? null : req.MessageHash;
+            if (hash?.Length > 256 || req.Fee < 0) return Results.BadRequest();
 
-            var wallet = await db.Wallets.FirstOrDefaultAsync(w => w.UserId == userId.Value);
-            if (wallet == null)
+            // Re-read the wallet after an optimistic conflict. Each attempt has one atomic save.
+            for (var attempt = 0; attempt < 3; attempt++)
             {
-                wallet = new Wallet
+                // Idempotency check with MessageHash
+                if (hash != null)
+                {
+                    var existing = await db.Transactions
+                        .Include(t => t.Category)
+                        .FirstOrDefaultAsync(t => t.UserId == userId.Value && t.RawMessageHash == hash);
+                    if (existing != null)
+                    {
+                        return Results.Ok(new TransactionResponse(
+                            existing.Id,
+                            existing.WalletId,
+                            (int)existing.TransactionType,
+                            existing.Amount,
+                            existing.Currency,
+                            existing.Merchant,
+                            existing.NormalizedMerchant,
+                            existing.CategoryId,
+                            existing.Category?.NameAr,
+                            existing.Category?.NameEn,
+                            existing.Category?.Icon,
+                            existing.Category?.ColorHex,
+                            existing.TransactionDate,
+                            (int)existing.Source,
+                            existing.Confidence,
+                            existing.IsVerified,
+                            existing.Notes,
+                            existing.ReferenceNumber,
+                            existing.CreatedAt,
+                            Fee: existing.Fee, TotalDebit: existing.TotalDebit, TotalCredit: existing.TotalCredit,
+                            Direction: existing.Direction.ToString().ToUpperInvariant()
+                        ));
+                    }
+                }
+
+                var wallet = await db.Wallets.FirstOrDefaultAsync(w => w.UserId == userId.Value);
+                if (wallet == null)
+                {
+                    wallet = new Wallet
+                    {
+                        UserId = userId.Value,
+                        Name = "المحفظة الرئيسية",
+                        InitialBalance = 0,
+                        CurrentBalance = 0,
+                        Currency = req.Currency ?? "SAR"
+                    };
+                    db.Wallets.Add(wallet);
+                }
+
+                var rawType = req.Type ?? req.TransactionType ?? "PURCHASE";
+                TransactionType tType = rawType.ToUpperInvariant() switch
+                {
+                    "SALARY" => TransactionType.Salary,
+                    "TRANSFER_IN" => TransactionType.TransferIn,
+                    "TRANSFER_OUT" => TransactionType.TransferOut,
+                    "LOCAL_TRANSFER" => TransactionType.LocalTransfer,
+                    "BILL_PAYMENT" => TransactionType.BillPayment,
+                    "POS_PURCHASE" => TransactionType.PosPurchase,
+                    "ONLINE_PURCHASE" => TransactionType.OnlinePurchase,
+                    "ATM_WITHDRAWAL" => TransactionType.AtmWithdrawal,
+                    "REFUND" => TransactionType.Refund,
+                    "FEE" => TransactionType.Fee,
+                    "TRAFFIC_FINE" => TransactionType.TrafficFine,
+                    "GOVERNMENT_PAYMENT" => TransactionType.GovernmentPayment,
+                    "SUBSCRIPTION" => TransactionType.Subscription,
+                    "DEPOSIT" => TransactionType.Deposit,
+                    "PURCHASE" => TransactionType.Purchase,
+                    _ => TransactionType.Purchase
+                };
+
+                var fee = req.Fee;
+                // Account matching by suffix
+                Guid? financialAccountId = null;
+                var suffix = req.AccountSuffix ?? req.CardLast4;
+                if (string.IsNullOrEmpty(suffix) && !string.IsNullOrEmpty(req.SourceAccount))
+                {
+                    var match = System.Text.RegularExpressions.Regex.Match(req.SourceAccount, @"\d{4}$");
+                    if (match.Success) suffix = match.Value;
+                }
+
+                if (!string.IsNullOrEmpty(suffix))
+                {
+                    var account = await db.FinancialAccounts.FirstOrDefaultAsync(a => a.UserId == userId.Value && a.AccountSuffix == suffix);
+                    if (account != null)
+                    {
+                        financialAccountId = account.Id;
+                    }
+                }
+
+                // Category auto-assignment
+                Guid? catId = req.CategoryId;
+                if (!catId.HasValue)
+                {
+                    if (tType == TransactionType.TrafficFine || tType == TransactionType.GovernmentPayment)
+                    {
+                        var govCat = await db.Categories.FirstOrDefaultAsync(c => c.Key == "government");
+                        catId = govCat?.Id;
+                    }
+                    else if (tType == TransactionType.LocalTransfer || tType == TransactionType.TransferOut || tType == TransactionType.TransferIn)
+                    {
+                        var transCat = await db.Categories.FirstOrDefaultAsync(c => c.Key == "transport" || c.Key == "other");
+                        catId = transCat?.Id;
+                    }
+                    else if (tType == TransactionType.BillPayment)
+                    {
+                        var billCat = await db.Categories.FirstOrDefaultAsync(c => c.Key == "bills");
+                        catId = billCat?.Id;
+                    }
+                }
+
+                var transaction = new Transaction
                 {
                     UserId = userId.Value,
-                    Name = "المحفظة الرئيسية",
-                    InitialBalance = 0,
-                    CurrentBalance = 0,
-                    Currency = req.Currency ?? "SAR"
+                    WalletId = wallet.Id,
+                    TransactionType = tType,
+                    Amount = req.Amount,
+                    Fee = fee,
+                    Tax = req.Tax,
+                    Cashback = req.Cashback,
+                    Currency = req.Currency ?? "SAR",
+                    Merchant = req.Merchant,
+                    NormalizedMerchant = req.NormalizedMerchant ?? req.Merchant.ToUpperInvariant().Trim(),
+                    CategoryId = catId,
+                    FinancialAccountId = financialAccountId,
+                    BillerCode = req.BillerCode,
+                    BillerName = req.BillerName,
+                    ServiceType = req.ServiceType,
+                    BillNumber = req.BillNumber,
+                    RecipientName = req.RecipientName,
+                    DestinationAccount = req.DestinationAccount,
+                    DestinationBank = req.DestinationBank,
+                    PaymentMethod = req.PaymentMethod,
+                    CardLast4 = req.CardLast4,
+                    Latitude = req.Latitude,
+                    Longitude = req.Longitude,
+                    LocationAccuracy = req.LocationAccuracy,
+                    PlaceName = req.PlaceName,
+                    City = req.City,
+                    District = req.District,
+                    LocationCapturedAt = req.Latitude.HasValue ? DateTime.UtcNow : null,
+                    TransactionDate = req.TransactionDate,
+                    Source = TransactionSource.Sms,
+                    Confidence = req.Confidence,
+                    IsVerified = req.Confidence >= 0.90,
+                    RawMessageHash = hash,
+                    ReferenceNumber = req.ReferenceNumber
                 };
-                db.Wallets.Add(wallet);
-                await db.SaveChangesAsync();
-            }
 
-            var rawType = req.Type ?? req.TransactionType ?? "PURCHASE";
-            TransactionType tType = rawType.ToUpperInvariant() switch
-            {
-                "SALARY" => TransactionType.Salary,
-                "TRANSFER_IN" => TransactionType.TransferIn,
-                "TRANSFER_OUT" => TransactionType.TransferOut,
-                "LOCAL_TRANSFER" => TransactionType.LocalTransfer,
-                "BILL_PAYMENT" => TransactionType.BillPayment,
-                "POS_PURCHASE" => TransactionType.PosPurchase,
-                "ONLINE_PURCHASE" => TransactionType.OnlinePurchase,
-                "ATM_WITHDRAWAL" => TransactionType.AtmWithdrawal,
-                "REFUND" => TransactionType.Refund,
-                "FEE" => TransactionType.Fee,
-                "TRAFFIC_FINE" => TransactionType.TrafficFine,
-                "GOVERNMENT_PAYMENT" => TransactionType.GovernmentPayment,
-                "SUBSCRIPTION" => TransactionType.Subscription,
-                "DEPOSIT" => TransactionType.Deposit,
-                "PURCHASE" => TransactionType.Purchase,
-                _ => TransactionType.Purchase
-            };
+                // Update wallet balance deterministically
+                wallet.CurrentBalance = balanceEngine.CalculateNewBalance(wallet.CurrentBalance, tType, req.Amount, fee);
+                wallet.LastUpdated = DateTime.UtcNow;
 
-            var fee = req.Fee;
-            var direction = balanceEngine.GetDirection(tType);
-            var totalDebit = req.TotalDebit ?? (direction == TransactionDirection.Out ? req.Amount + fee : 0m);
-            var totalCredit = req.TotalCredit ?? (direction == TransactionDirection.In ? req.Amount : 0m);
-
-            // Account matching by suffix
-            Guid? financialAccountId = null;
-            var suffix = req.AccountSuffix ?? req.CardLast4;
-            if (string.IsNullOrEmpty(suffix) && !string.IsNullOrEmpty(req.SourceAccount))
-            {
-                var match = System.Text.RegularExpressions.Regex.Match(req.SourceAccount, @"\d{4}$");
-                if (match.Success) suffix = match.Value;
-            }
-
-            if (!string.IsNullOrEmpty(suffix))
-            {
-                var account = await db.FinancialAccounts.FirstOrDefaultAsync(a => a.UserId == userId.Value && a.AccountSuffix == suffix);
-                if (account != null)
+                SetTotals(transaction, balanceEngine);
+                db.Transactions.Add(transaction);
+                try
                 {
-                    financialAccountId = account.Id;
+                    await db.SaveChangesAsync();
                 }
+                catch (DbUpdateConcurrencyException) when (attempt < 2)
+                {
+                    db.ChangeTracker.Clear();
+                    continue;
+                }
+                catch (DbUpdateException) when (hash != null)
+                {
+                    db.ChangeTracker.Clear();
+                    if (!await db.Transactions.AnyAsync(t => t.UserId == userId.Value && t.RawMessageHash == hash))
+                        throw;
+                    continue;
+                }
+
+                var category = catId.HasValue
+                    ? await db.Categories.FindAsync(catId.Value)
+                    : null;
+
+                return Results.Ok(new TransactionResponse(
+                    transaction.Id,
+                    transaction.WalletId,
+                    (int)transaction.TransactionType,
+                    transaction.Amount,
+                    transaction.Currency,
+                    transaction.Merchant,
+                    transaction.NormalizedMerchant,
+                    transaction.CategoryId,
+                    category?.NameAr,
+                    category?.NameEn,
+                    category?.Icon,
+                    category?.ColorHex,
+                    transaction.TransactionDate,
+                    (int)transaction.Source,
+                    transaction.Confidence,
+                    transaction.IsVerified,
+                    transaction.Notes,
+                    transaction.ReferenceNumber,
+                    transaction.CreatedAt,
+                    Fee: transaction.Fee,
+                    TotalDebit: transaction.TotalDebit,
+                    TotalCredit: transaction.TotalCredit,
+                    Direction: transaction.Direction.ToString().ToUpperInvariant(),
+                    CardLast4: transaction.CardLast4,
+                    RecipientName: transaction.RecipientName,
+                    BillerName: transaction.BillerName,
+                    City: transaction.City,
+                    District: transaction.District
+                ));
             }
-
-            // Category auto-assignment
-            Guid? catId = req.CategoryId;
-            if (!catId.HasValue)
-            {
-                if (tType == TransactionType.TrafficFine || tType == TransactionType.GovernmentPayment)
-                {
-                    var govCat = await db.Categories.FirstOrDefaultAsync(c => c.Key == "government");
-                    catId = govCat?.Id;
-                }
-                else if (tType == TransactionType.LocalTransfer || tType == TransactionType.TransferOut || tType == TransactionType.TransferIn)
-                {
-                    var transCat = await db.Categories.FirstOrDefaultAsync(c => c.Key == "transport" || c.Key == "other");
-                    catId = transCat?.Id;
-                }
-                else if (tType == TransactionType.BillPayment)
-                {
-                    var billCat = await db.Categories.FirstOrDefaultAsync(c => c.Key == "bills");
-                    catId = billCat?.Id;
-                }
-            }
-
-            var transaction = new Transaction
-            {
-                UserId = userId.Value,
-                WalletId = wallet.Id,
-                TransactionType = tType,
-                Amount = req.Amount,
-                Fee = fee,
-                Tax = req.Tax,
-                Cashback = req.Cashback,
-                TotalDebit = totalDebit,
-                TotalCredit = totalCredit,
-                Direction = direction,
-                Currency = req.Currency ?? "SAR",
-                Merchant = req.Merchant,
-                NormalizedMerchant = req.NormalizedMerchant ?? req.Merchant.ToUpperInvariant().Trim(),
-                CategoryId = catId,
-                FinancialAccountId = financialAccountId,
-                BillerCode = req.BillerCode,
-                BillerName = req.BillerName,
-                ServiceType = req.ServiceType,
-                BillNumber = req.BillNumber,
-                RecipientName = req.RecipientName,
-                DestinationAccount = req.DestinationAccount,
-                DestinationBank = req.DestinationBank,
-                PaymentMethod = req.PaymentMethod,
-                CardLast4 = req.CardLast4,
-                Latitude = req.Latitude,
-                Longitude = req.Longitude,
-                LocationAccuracy = req.LocationAccuracy,
-                PlaceName = req.PlaceName,
-                City = req.City,
-                District = req.District,
-                LocationCapturedAt = req.Latitude.HasValue ? DateTime.UtcNow : null,
-                TransactionDate = req.TransactionDate,
-                Source = TransactionSource.Sms,
-                Confidence = req.Confidence,
-                IsVerified = req.Confidence >= 0.90,
-                RawMessageHash = req.MessageHash,
-                ReferenceNumber = req.ReferenceNumber
-            };
-
-            // Update wallet balance deterministically
-            wallet.CurrentBalance = balanceEngine.CalculateNewBalance(wallet.CurrentBalance, tType, req.Amount, fee);
-            wallet.LastUpdated = DateTime.UtcNow;
-
-            db.Transactions.Add(transaction);
-            await db.SaveChangesAsync();
-
-            var category = catId.HasValue
-                ? await db.Categories.FindAsync(catId.Value)
-                : null;
-
-            return Results.Ok(new TransactionResponse(
-                transaction.Id,
-                transaction.WalletId,
-                (int)transaction.TransactionType,
-                transaction.Amount,
-                transaction.Currency,
-                transaction.Merchant,
-                transaction.NormalizedMerchant,
-                transaction.CategoryId,
-                category?.NameAr,
-                category?.NameEn,
-                category?.Icon,
-                category?.ColorHex,
-                transaction.TransactionDate,
-                (int)transaction.Source,
-                transaction.Confidence,
-                transaction.IsVerified,
-                transaction.Notes,
-                transaction.ReferenceNumber,
-                transaction.CreatedAt,
-                Fee: transaction.Fee,
-                TotalDebit: transaction.TotalDebit,
-                TotalCredit: transaction.TotalCredit,
-                Direction: transaction.Direction.ToString().ToUpperInvariant(),
-                CardLast4: transaction.CardLast4,
-                RecipientName: transaction.RecipientName,
-                BillerName: transaction.BillerName,
-                City: transaction.City,
-                District: transaction.District
-            ));
+            return Results.Conflict();
         }).RequireAuthorization();
 
         // -----------------------------------------------------------------------------
@@ -464,7 +494,9 @@ internal static class TransactionsEndpoints
                 t.IsVerified,
                 t.Notes,
                 t.ReferenceNumber,
-                t.CreatedAt
+                t.CreatedAt,
+                Fee: t.Fee, TotalDebit: t.TotalDebit, TotalCredit: t.TotalCredit,
+                Direction: t.Direction.ToString().ToUpperInvariant()
             ));
         }).RequireAuthorization();
 
@@ -488,7 +520,9 @@ internal static class TransactionsEndpoints
                 .Include(w => w.Transactions)
                 .FirstOrDefaultAsync(w => w.Id == t.WalletId && w.UserId == userId.Value);
 
+            if (req.Amount <= 0) return Results.BadRequest();
             if (req.Amount.HasValue) t.Amount = req.Amount.Value;
+            SetTotals(t, balanceEngine);
             if (!string.IsNullOrWhiteSpace(req.Merchant))
             {
                 t.Merchant = req.Merchant;
@@ -505,7 +539,7 @@ internal static class TransactionsEndpoints
                 var bal = wallet.InitialBalance;
                 foreach (var tx in wallet.Transactions)
                 {
-                    bal = balanceEngine.CalculateNewBalance(bal, tx.TransactionType, tx.Amount);
+                    bal = balanceEngine.CalculateNewBalance(bal, tx.TransactionType, tx.Amount, tx.Fee);
                 }
                 wallet.CurrentBalance = bal;
                 wallet.LastUpdated = DateTime.UtcNow;
@@ -532,7 +566,9 @@ internal static class TransactionsEndpoints
                 t.IsVerified,
                 t.Notes,
                 t.ReferenceNumber,
-                t.CreatedAt
+                t.CreatedAt,
+                Fee: t.Fee, TotalDebit: t.TotalDebit, TotalCredit: t.TotalCredit,
+                Direction: t.Direction.ToString().ToUpperInvariant()
             ));
         }).RequireAuthorization();
 
@@ -552,6 +588,7 @@ internal static class TransactionsEndpoints
                 .Include(w => w.Transactions)
                 .FirstOrDefaultAsync(w => w.Id == t.WalletId && w.UserId == userId.Value);
 
+            await db.CommitmentOccurrences.Where(o => o.ActualTransactionId == id).LoadAsync();
             db.Transactions.Remove(t);
             if (wallet != null)
             {
@@ -559,7 +596,7 @@ internal static class TransactionsEndpoints
                 var bal = wallet.InitialBalance;
                 foreach (var tx in wallet.Transactions)
                 {
-                    bal = balanceEngine.CalculateNewBalance(bal, tx.TransactionType, tx.Amount);
+                    bal = balanceEngine.CalculateNewBalance(bal, tx.TransactionType, tx.Amount, tx.Fee);
                 }
                 wallet.CurrentBalance = bal;
                 wallet.LastUpdated = DateTime.UtcNow;

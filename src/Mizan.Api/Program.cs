@@ -247,6 +247,14 @@ _ = Task.Run(async () =>
 
 // Global Exception Handler (sanitizes 500 errors, zero secrets/SQL leaks)
 app.UseGlobalExceptionHandler();
+app.Use(async (context, next) =>
+{
+    try { await next(context); }
+    catch (DbUpdateConcurrencyException) when (!context.Response.HasStarted)
+    {
+        context.Response.StatusCode = StatusCodes.Status409Conflict;
+    }
+});
 
 // Cloud Run Forwarded Headers
 app.UseForwardedHeaders();
