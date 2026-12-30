@@ -1,3 +1,4 @@
+import 'package:mobile/core/date/riyadh_date.dart';
 import 'package:mobile/features/transactions/data/models/transaction_model.dart';
 
 class CategorySpendingModel {
@@ -57,7 +58,7 @@ class UpcomingCommitmentSummary {
       title: json['title'] ?? '',
       category: json['category'] ?? 'Other',
       amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
-      dueDate: DateTime.tryParse(json['dueDate']?.toString() ?? '') ?? DateTime.now(),
+      dueDate: RiyadhDate.parseCalendarDay(json['dueDate']?.toString()),
       daysUntilDue: (json['daysUntilDue'] as num?)?.toInt() ?? 0,
       isPaid: json['isPaid'] as bool? ?? false,
     );

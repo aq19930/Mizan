@@ -1,3 +1,5 @@
+import '../../../../core/date/riyadh_date.dart';
+
 class CommitmentOccurrenceModel {
   final String id;
   final String commitmentId;
@@ -22,18 +24,18 @@ class CommitmentOccurrenceModel {
   factory CommitmentOccurrenceModel.fromJson(Map<String, dynamic> json) => CommitmentOccurrenceModel(
         id: json['id'] as String? ?? '',
         commitmentId: json['commitmentId'] as String? ?? '',
-        expectedDate: DateTime.parse(json['expectedDate'] as String),
+        expectedDate: RiyadhDate.parseCalendarDay(json['expectedDate'] as String?),
         expectedAmount: (json['expectedAmount'] as num?)?.toDouble() ?? 0.0,
         actualTransactionId: json['actualTransactionId'] as String?,
         status: json['status'] as String? ?? 'Pending',
-        paidAt: json['paidAt'] != null ? DateTime.parse(json['paidAt'] as String) : null,
+        paidAt: json['paidAt'] != null ? DateTime.tryParse(json['paidAt'] as String) : null,
         actualAmount: (json['actualAmount'] as num?)?.toDouble(),
       );
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'commitmentId': commitmentId,
-        'expectedDate': expectedDate.toIso8601String(),
+        'expectedDate': RiyadhDate.formatCalendarDayIsoUtc(expectedDate),
         'expectedAmount': expectedAmount,
         'actualTransactionId': actualTransactionId,
         'status': status,
@@ -97,8 +99,8 @@ class CommitmentModel {
     this.occurrences = const [],
   });
 
-  int get daysUntilDue => nextDueDate.difference(DateTime.now()).inDays;
-  bool get isOverdue => !isPaid && nextDueDate.isBefore(DateTime.now());
+  int get daysUntilDue => RiyadhDate.daysUntilCalendarDay(nextDueDate);
+  bool get isOverdue => !isPaid && daysUntilDue < 0;
   bool get isDueSoon => !isPaid && daysUntilDue >= 0 && daysUntilDue <= 7;
 
   factory CommitmentModel.fromJson(Map<String, dynamic> json) {
@@ -114,10 +116,10 @@ class CommitmentModel {
       amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
       currency: json['currency'] as String? ?? 'SAR',
       frequency: json['frequency'] as String? ?? 'Monthly',
-      startDate: DateTime.tryParse(json['startDate'] as String? ?? '') ?? DateTime.now(),
-      dueDate: DateTime.tryParse(json['dueDate'] as String? ?? '') ?? DateTime.now(),
-      nextDueDate: DateTime.tryParse(json['nextDueDate'] as String? ?? '') ?? DateTime.now(),
-      endDate: json['endDate'] != null ? DateTime.tryParse(json['endDate'] as String) : null,
+      startDate: RiyadhDate.parseCalendarDay(json['startDate'] as String?),
+      dueDate: RiyadhDate.parseCalendarDay(json['dueDate'] as String?),
+      nextDueDate: RiyadhDate.parseCalendarDay(json['nextDueDate'] as String?),
+      endDate: json['endDate'] != null ? RiyadhDate.parseCalendarDay(json['endDate'] as String?) : null,
       isRecurring: json['isRecurring'] as bool? ?? true,
       autoRenew: json['autoRenew'] as bool? ?? true,
       priority: json['priority'] as String? ?? 'Medium',
@@ -143,10 +145,10 @@ class CommitmentModel {
         'amount': amount,
         'currency': currency,
         'frequency': frequency,
-        'startDate': startDate.toIso8601String(),
-        'dueDate': dueDate.toIso8601String(),
-        'nextDueDate': nextDueDate.toIso8601String(),
-        'endDate': endDate?.toIso8601String(),
+        'startDate': RiyadhDate.formatCalendarDayIsoUtc(startDate),
+        'dueDate': RiyadhDate.formatCalendarDayIsoUtc(dueDate),
+        'nextDueDate': RiyadhDate.formatCalendarDayIsoUtc(nextDueDate),
+        'endDate': endDate != null ? RiyadhDate.formatCalendarDayIsoUtc(endDate!) : null,
         'isRecurring': isRecurring,
         'autoRenew': autoRenew,
         'priority': priority,

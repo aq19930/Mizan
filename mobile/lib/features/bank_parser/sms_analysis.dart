@@ -64,26 +64,31 @@ Map<String, dynamic>? extractSms(String raw, String sender, int time) {
   final allMoneyMatches = money.allMatches(text).toList();
   if (allMoneyMatches.isEmpty) return null;
 
-  // Detect an explicit fee clause (e.g. "رسوم 5.75 ريال", "fee: SAR 5.75")
-  // only when a distinct principal amount also exists in the message.
+  // Detect explicit fee clauses (e.g. "رسوم 5.75 ريال", "fee: SAR 5.75",
+  // "including fee 5") only when a distinct principal amount also exists.
   final feePattern = RegExp(
     '(?:الرسوم|رسوم(?:\\s+التحويل|\\s+العملية)?|عمولة|fees?|charges?)\\s*:?\\s*(?:$currency\\s*:?\\s*)?$number(?:\\s*$currency)?',
   );
-  final feeMatch = feePattern.firstMatch(text);
+  final feeMatches = feePattern.allMatches(text).toList();
   int feeMinor = 0;
+  bool feeIncluded = false;
+  bool feeAmbiguous = false;
   RegExpMatch principalMatch = allMoneyMatches.first;
 
-  if (feeMatch != null && allMoneyMatches.length > 1) {
-    final feeStr = (feeMatch[1]! + (feeMatch[2] ?? '')).replaceAll(',', '');
-    final parsedFeeMinor = SarMoney.tryParseStrictInputMinor(feeStr) ?? 0;
-    if (parsedFeeMinor > 0) {
-      // Pick the first money match outside the fee clause as the principal amount.
-      final nonFeeMatches = allMoneyMatches.where(
-        (m) => m.end <= feeMatch.start || m.start >= feeMatch.end,
-      );
-      if (nonFeeMatches.isNotEmpty) {
-        principalMatch = nonFeeMatches.first;
+  if (feeMatches.isNotEmpty) {
+    final feeMatch = feeMatches.first;
+    final nonFeeMatches = allMoneyMatches.where(
+      (m) => m.end <= feeMatch.start || m.start >= feeMatch.end,
+    );
+    if (nonFeeMatches.isNotEmpty) {
+      principalMatch = nonFeeMatches.first;
+      final feeStr = (feeMatch[1]! + (feeMatch[2] ?? '')).replaceAll(',', '');
+      final parsedFeeMinor = SarMoney.tryParseStrictInputMinor(feeStr) ?? 0;
+      if (parsedFeeMinor > 0) {
         feeMinor = parsedFeeMinor;
+      }
+      if (feeMatches.length > 1) {
+        feeAmbiguous = true;
       }
     }
   }
@@ -92,8 +97,39 @@ Map<String, dynamic>? extractSms(String raw, String sender, int time) {
       ((principalMatch[1] ?? principalMatch[3]!) +
               (principalMatch[2] ?? principalMatch[4] ?? ''))
           .replaceAll(',', '');
-  final amountMinor = SarMoney.tryParseStrictInputMinor(principalStr);
-  if (amountMinor == null || amountMinor <= 0) return null;
+  final statedAmountMinor = SarMoney.tryParseStrictInputMinor(principalStr);
+  if (statedAmountMinor == null || statedAmountMinor <= 0) return null;
+
+  int amountMinor = statedAmountMinor;
+  if (feeMinor > 0) {
+    final hasExplicitInclusive = RegExp(
+      r'شامل[ةًًا]?|مشمول[ةًًا]?|بما\s+في(?:ها|ه)|متضمن[ةًًا]?|من\s+ضمن(?:ها|ه)|includ(?:ing|ed|es)|incl\.?|inclusive',
+    ).hasMatch(text);
+    final hasExplicitAdditive = RegExp(
+      r'إضاف[ةي]|زائد|بالإضافة|plus|\+\s*(?:الرسوم|رسوم|fees?)|excluding|excl\.?|غير\s+شامل',
+    ).hasMatch(text);
+    final hasAmbiguousTotalOrWithFee = RegExp(
+      r'إجمالي|اجمالي|المجموع|\btotal\b|مع\s+(?:الرسوم|رسوم)|\bwith\s+(?:a\s+)?fees?\b',
+    ).hasMatch(text);
+
+    if (hasExplicitInclusive && hasExplicitAdditive) {
+      feeAmbiguous = true;
+    } else if (hasExplicitInclusive) {
+      if (statedAmountMinor > feeMinor) {
+        // Decompose gross total into net principal + fee so total debit stays
+        // equal to the stated gross total (FIN-020: never double-count fees).
+        amountMinor = statedAmountMinor - feeMinor;
+        feeIncluded = true;
+      } else {
+        feeAmbiguous = true;
+      }
+    } else if (!hasExplicitAdditive && hasAmbiguousTotalOrWithFee) {
+      // Ambiguous whether the stated total already includes the fee; stop for
+      // explicit user review and confirmation (FIN-020).
+      feeAmbiguous = true;
+    }
+  }
+
   final amount = SarMoney.toApiJsonNumber(amountMinor);
   final hits = <int, String>{};
   for (final e in _terms.entries) {
@@ -139,6 +175,9 @@ Map<String, dynamic>? extractSms(String raw, String sender, int time) {
       : credits.contains(kind)
       ? 'IN'
       : 'OUT';
+  final totalDebitMinor = direction == 'OUT'
+      ? SarMoney.add(amountMinor, feeMinor)
+      : 0;
   return {
     'hash': hash,
     'sender': sender,
@@ -147,12 +186,15 @@ Map<String, dynamic>? extractSms(String raw, String sender, int time) {
     'amountMinor': amountMinor,
     'fee': SarMoney.toApiJsonNumber(feeMinor),
     'feeMinor': feeMinor,
+    'totalDebitMinor': totalDebitMinor,
+    'feeIncluded': feeIncluded,
+    'feeAmbiguous': feeAmbiguous,
     'currency': 'SAR',
     'direction': direction,
     'kind': kind,
     'cues': cues,
     'ai': false,
-    'multiple': allMoneyMatches.length > 1,
+    'multiple': allMoneyMatches.length > 1 || feeMinor > 0,
   };
 }
 

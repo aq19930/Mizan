@@ -1,0 +1,475 @@
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile/core/date/riyadh_date.dart';
+import 'package:mobile/core/network/dio_client.dart';
+import 'package:mobile/features/bank_parser/presentation/review_detected_transaction_screen.dart';
+import 'package:mobile/features/bank_parser/sms_analysis.dart';
+import 'package:mobile/features/bank_parser/sms_inbox.dart';
+import 'package:mobile/features/commitments/data/models/commitment_model.dart';
+import 'package:mobile/features/commitments/presentation/commitments_provider.dart';
+import 'package:mobile/features/transactions/presentation/add_transaction_screen.dart';
+import 'package:mobile/l10n/app_localizations.dart';
+import 'package:mobile/shared/widgets/mizan_button.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  setUp(() {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  Widget wrapInNav({
+    required Widget child,
+    required Dio dio,
+    Locale locale = const Locale('en'),
+  }) {
+    return ProviderScope(
+      overrides: [dioProvider.overrideWithValue(dio)],
+      child: MaterialApp(
+        locale: locale,
+        supportedLocales: const [Locale('ar'), Locale('en')],
+        localizationsDelegates: const [
+          AppLocalizations.delegate,
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        home: Builder(
+          builder: (ctx) => Scaffold(
+            body: ElevatedButton(
+              onPressed: () => Navigator.of(ctx).push(
+                MaterialPageRoute<bool>(builder: (_) => child),
+              ),
+              child: const Text('OPEN'),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void usePhoneViewport(WidgetTester tester) {
+    tester.view.physicalSize = const Size(1000, 1900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+  }
+
+  group('FIN-018 — Manual Draft Retry Stability, Edit Reset & 409 Handling', () {
+    testWidgets('preserves exact referenceNumber and transactionDate across lost-reply retries, resets both on edit', (tester) async {
+      usePhoneViewport(tester);
+
+      var clock = DateTime.utc(2026, 3, 1, 9, 0, 0);
+      var attempt = 0;
+      final payloads = <Map<String, dynamic>>[];
+
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (o, h) {
+              if (o.path == '/wallets') {
+                return h.resolve(
+                  Response(
+                    requestOptions: o,
+                    statusCode: 200,
+                    data: [
+                      {
+                        'id': '00000000-0000-4000-8000-000000000001',
+                        'name': 'Main',
+                        'currentBalance': 1000.0,
+                        'currency': 'SAR',
+                      }
+                    ],
+                  ),
+                );
+              }
+              if (o.path == '/categories') {
+                return h.resolve(Response(requestOptions: o, statusCode: 200, data: []));
+              }
+              if (o.path == '/transactions' && o.method == 'POST') {
+                attempt += 1;
+                payloads.add(Map<String, dynamic>.from(o.data as Map));
+                if (attempt <= 2) {
+                  // Simulate lost response (timeout/network failure)
+                  return h.reject(
+                    DioException(
+                      requestOptions: o,
+                      type: DioExceptionType.receiveTimeout,
+                    ),
+                  );
+                }
+                return h.resolve(Response(requestOptions: o, statusCode: 200, data: {'id': 'saved'}));
+              }
+              return h.resolve(Response(requestOptions: o, statusCode: 200, data: []));
+            },
+          ),
+        );
+
+      await tester.pumpWidget(
+        wrapInNav(
+          child: AddTransactionScreen(nowProvider: () => clock),
+          dio: dio,
+        ),
+      );
+      await tester.tap(find.text('OPEN'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField).at(0), '120.50');
+      await tester.enterText(find.byType(TextField).at(1), 'Synthetic Store');
+
+      // Attempt 1 fails with lost response
+      await tester.tap(find.byType(MizanButton));
+      await tester.pumpAndSettle();
+      expect(payloads.length, 1);
+
+      // Advance clock by 2 minutes and retry SAME unedited draft
+      clock = clock.add(const Duration(minutes: 2));
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(payloads.length, 2);
+
+      // Both referenceNumber AND transactionDate MUST stay identical on retry
+      expect(payloads[1]['referenceNumber'], payloads[0]['referenceNumber']);
+      expect(payloads[1]['transactionDate'], payloads[0]['transactionDate']);
+
+      // Now edit the draft amount and advance clock -> MUST allocate fresh reference & date
+      clock = clock.add(const Duration(minutes: 3));
+      await tester.enterText(find.byType(TextField).at(0), '125.00');
+      await tester.pump();
+      await tester.tap(find.byType(MizanButton));
+      await tester.pumpAndSettle();
+
+      expect(payloads.length, 3);
+      expect(payloads[2]['amount'], 125.0);
+      expect(payloads[2]['referenceNumber'], isNot(payloads[0]['referenceNumber']));
+      expect(payloads[2]['transactionDate'], isNot(payloads[0]['transactionDate']));
+      expect(find.byType(AddTransactionScreen), findsNothing);
+    });
+
+    testWidgets('handles HTTP 409 Conflict cleanly without automatic resubmission', (tester) async {
+      usePhoneViewport(tester);
+
+      var postCount = 0;
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (o, h) {
+              if (o.path == '/wallets') {
+                return h.resolve(
+                  Response(
+                    requestOptions: o,
+                    statusCode: 200,
+                    data: [
+                      {
+                        'id': '00000000-0000-4000-8000-000000000001',
+                        'name': 'Main',
+                        'currentBalance': 879.50,
+                        'currency': 'SAR',
+                      }
+                    ],
+                  ),
+                );
+              }
+              if (o.path == '/categories') {
+                return h.resolve(Response(requestOptions: o, statusCode: 200, data: []));
+              }
+              if (o.path == '/transactions' && o.method == 'POST') {
+                postCount += 1;
+                return h.reject(
+                  DioException(
+                    requestOptions: o,
+                    response: Response(requestOptions: o, statusCode: 409),
+                  ),
+                );
+              }
+              return h.resolve(Response(requestOptions: o, statusCode: 200, data: []));
+            },
+          ),
+        );
+
+      await tester.pumpWidget(
+        wrapInNav(child: const AddTransactionScreen(), dio: dio),
+      );
+      await tester.tap(find.text('OPEN'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField).at(0), '120.50');
+      await tester.enterText(find.byType(TextField).at(1), 'Synthetic Store');
+      await tester.tap(find.byType(MizanButton));
+      await tester.pumpAndSettle();
+
+      // Exactly 1 POST, NO automatic retry, Retry button hidden, Review Transactions shown
+      expect(postCount, 1);
+      expect(find.byType(AddTransactionScreen), findsOneWidget);
+      expect(find.textContaining('409'), findsOneWidget);
+      expect(find.text('Retry'), findsNothing);
+      expect(find.text('Review Transactions'), findsOneWidget);
+
+      // Tapping Save again in conflict state does NOT resend duplicate POST
+      await tester.tap(find.byType(MizanButton), warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(postCount, 1);
+    });
+  });
+
+  group('FIN-019 — Commitment Dates Use Riyadh Calendar Day as UTC Midnight', () {
+    test('serializes picked calendar days as exact UTC midnight without shifting to previous day', () {
+      final marchFirstLocal = DateTime(2026, 3, 1);
+      final janThirtyFirstLocal = DateTime(2026, 1, 31);
+
+      expect(
+        RiyadhDate.formatCalendarDayIsoUtc(marchFirstLocal),
+        '2026-03-01T00:00:00.000Z',
+      );
+      expect(
+        RiyadhDate.formatCalendarDayIsoUtc(janThirtyFirstLocal),
+        '2026-01-31T00:00:00.000Z',
+      );
+
+      // 2026-02-28 21:30 UTC is already 2026-03-01 00:30 in Riyadh (+03:00)
+      final riyadhNextDay = RiyadhDate.todayInRiyadh(
+        now: DateTime.utc(2026, 2, 28, 21, 30),
+      );
+      expect(riyadhNextDay, DateTime.utc(2026, 3, 1));
+    });
+
+    test('CommitmentModel round-trips unmarked and Z-marked server dates without 3-hour drift', () {
+      final model = CommitmentModel.fromJson({
+        'id': 'c-1',
+        'userId': 'u-1',
+        'title': 'Synthetic Rent',
+        'category': 'Housing',
+        'amount': 2000,
+        'frequency': 'Monthly',
+        'startDate': '2026-01-31T00:00:00',
+        'dueDate': '2026-03-01T00:00:00',
+        'nextDueDate': '2026-03-01T00:00:00Z',
+        'createdAt': '2026-01-31T00:00:00Z',
+        'occurrences': [
+          {
+            'id': 'occ-1',
+            'commitmentId': 'c-1',
+            'expectedDate': '2026-03-01T00:00:00',
+            'expectedAmount': 2000,
+            'status': 'Pending',
+          }
+        ],
+      });
+
+      expect(model.startDate, DateTime.utc(2026, 1, 31));
+      expect(model.dueDate, DateTime.utc(2026, 3, 1));
+      expect(model.nextDueDate, DateTime.utc(2026, 3, 1));
+      expect(model.occurrences.single.expectedDate, DateTime.utc(2026, 3, 1));
+      expect(model.toJson()['dueDate'], '2026-03-01T00:00:00.000Z');
+    });
+
+    test('CommitmentsNotifier.addCommitment posts dueDate and startDate as UTC midnight for picked day', () async {
+      final postedBodies = <Map<String, dynamic>>[];
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (o, h) {
+              if (o.path == '/commitments' && o.method == 'POST') {
+                postedBodies.add(Map<String, dynamic>.from(o.data as Map));
+                return h.resolve(Response(requestOptions: o, statusCode: 200, data: {'id': 'c-1'}));
+              }
+              return h.resolve(Response(requestOptions: o, statusCode: 200, data: []));
+            },
+          ),
+        );
+
+      final container = ProviderContainer(
+        overrides: [dioProvider.overrideWithValue(dio)],
+      );
+      addTearDown(container.dispose);
+
+      await container.read(commitmentsProvider.notifier).addCommitment(
+            title: 'Synthetic March Bill',
+            category: 'Utilities',
+            amount: 150.0,
+            frequency: 'Monthly',
+            dueDate: DateTime(2026, 3, 1),
+            startDate: DateTime(2026, 1, 31),
+          );
+
+      expect(postedBodies.length, 1);
+      expect(postedBodies.single['dueDate'], '2026-03-01T00:00:00.000Z');
+      expect(postedBodies.single['startDate'], '2026-01-31T00:00:00.000Z');
+    });
+  });
+
+  group('FIN-020 — Included Fee Decomposition & Ambiguity Stop', () {
+    test('decomposes included fees without double-counting (EN & AR)', () {
+      final enWithTwoSar = extractSms(
+        'outgoing transfer of 205 SAR including fee 5 SAR',
+        'SyntheticBank',
+        1700000000001,
+      )!;
+      expect(enWithTwoSar['amount'], 200.0);
+      expect(enWithTwoSar['amountMinor'], 20000);
+      expect(enWithTwoSar['fee'], 5.0);
+      expect(enWithTwoSar['feeMinor'], 500);
+      expect(enWithTwoSar['totalDebitMinor'], 20500);
+      expect(enWithTwoSar['feeIncluded'], isTrue);
+      expect(enWithTwoSar['feeAmbiguous'], isFalse);
+
+      final enSingleSar = extractSms(
+        'outgoing transfer of 205 SAR including fee 5',
+        'SyntheticBank',
+        1700000000002,
+      )!;
+      expect(enSingleSar['amount'], 200.0);
+      expect(enSingleSar['fee'], 5.0);
+      expect(enSingleSar['totalDebitMinor'], 20500);
+      expect(enSingleSar['feeIncluded'], isTrue);
+      expect(enSingleSar['feeAmbiguous'], isFalse);
+
+      final arInclusive = extractSms(
+        'حوالة صادرة بمبلغ 205 ريال شاملة رسوم 5 ريال',
+        'SyntheticBank',
+        1700000000003,
+      )!;
+      expect(arInclusive['amount'], 200.0);
+      expect(arInclusive['fee'], 5.0);
+      expect(arInclusive['totalDebitMinor'], 20500);
+      expect(arInclusive['feeIncluded'], isTrue);
+      expect(arInclusive['feeAmbiguous'], isFalse);
+    });
+
+    test('flags ambiguous total/fee wording and stops silent approval', () {
+      final ambiguousAr = extractSms(
+        'إجمالي حوالة صادرة 205 ريال رسوم 5 ريال',
+        'SyntheticBank',
+        1700000000004,
+      )!;
+      expect(ambiguousAr['feeAmbiguous'], isTrue);
+
+      final ambiguousEn = extractSms(
+        'outgoing total transfer 205 SAR fee 5 SAR',
+        'SyntheticBank',
+        1700000000005,
+      )!;
+      expect(ambiguousEn['feeAmbiguous'], isTrue);
+
+      final invalidInclusive = extractSms(
+        'حوالة صادرة 5 ريال شاملة رسوم 10 ريال',
+        'SyntheticBank',
+        1700000000006,
+      )!;
+      expect(invalidInclusive['feeAmbiguous'], isTrue);
+    });
+
+    testWidgets('SmsInbox shows net+fee=205 for included fees and blocks approve on ambiguity until confirmed', (tester) async {
+      usePhoneViewport(tester);
+      FlutterSecureStorage.setMockInitialValues({'owner': 'u-fin020'});
+      final detectedPayloads = <Map<String, dynamic>>[];
+
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (o, h) {
+              if (o.path == '/messages/classify') {
+                return h.resolve(
+                  Response(requestOptions: o, statusCode: 200, data: {'kind': 'TRANSFER_OUT'}),
+                );
+              }
+              if (o.path == '/transactions/detected') {
+                detectedPayloads.add(Map<String, dynamic>.from(o.data as Map));
+                return h.resolve(Response(requestOptions: o, statusCode: 200, data: {'id': 'ok'}));
+              }
+              return h.resolve(Response(requestOptions: o, statusCode: 200, data: []));
+            },
+          ),
+        );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [dioProvider.overrideWithValue(dio)],
+          child: const MaterialApp(home: SmsInbox()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Inclusive fee -> net 200 + fee 5 = total 205 (never 210)
+      await tester.enterText(
+        find.byType(TextField).first,
+        'حوالة صادرة بمبلغ 205 ريال شاملة رسوم 5 ريال',
+      );
+      await tester.tap(find.text('تحليل الرسالة'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('إجمالي الخصم: 205.00 SAR'), findsOneWidget);
+      await tester.tap(find.text('موافقة • تسجيل مصروف'));
+      await tester.pumpAndSettle();
+      expect(detectedPayloads.length, 1);
+      expect(detectedPayloads.single['amount'], 200.0);
+      expect(detectedPayloads.single['fee'], 5.0);
+
+      // 2. Ambiguous wording -> approve button blocked until user explicitly confirms
+      await tester.enterText(
+        find.byType(TextField).first,
+        'إجمالي حوالة صادرة 205 ريال رسوم 5 ريال',
+      );
+      await tester.tap(find.text('تحليل الرسالة'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('غموض في شمول الرسوم'), findsOneWidget);
+      await tester.tap(find.text('موافقة • تسجيل مصروف'), warnIfMissed: false);
+      await tester.pumpAndSettle();
+      // Must NOT post while unconfirmed
+      expect(detectedPayloads.length, 1);
+
+      // After explicit review confirmation checkbox, approval succeeds
+      await tester.tap(find.byType(CheckboxListTile));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('موافقة • تسجيل مصروف'));
+      await tester.pumpAndSettle();
+      expect(detectedPayloads.length, 2);
+    });
+  });
+
+  group('FIN-021 — No Saveable Demo Transaction Without Data', () {
+    testWidgets('ReviewDetectedTransactionScreen(transaction: null) renders empty state with no save button and zero API calls', (tester) async {
+      final calls = <RequestOptions>[];
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (o, h) {
+              calls.add(o);
+              h.resolve(Response(requestOptions: o, statusCode: 200, data: []));
+            },
+          ),
+        );
+
+      for (final locale in [const Locale('ar'), const Locale('en')]) {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [dioProvider.overrideWithValue(dio)],
+            child: MaterialApp(
+              locale: locale,
+              supportedLocales: const [Locale('ar'), Locale('en')],
+              localizationsDelegates: const [
+                AppLocalizations.delegate,
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
+              home: const ReviewDetectedTransactionScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('AL RAJHI BANK LEASING'), findsNothing);
+        expect(find.textContaining('1250'), findsNothing);
+        expect(find.text('تأكيد وحفظ العملية'), findsNothing);
+        expect(find.text('Confirm & Save Transaction'), findsNothing);
+        expect(calls, isEmpty);
+      }
+    });
+  });
+}

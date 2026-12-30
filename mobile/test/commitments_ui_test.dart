@@ -9,6 +9,8 @@ import 'package:mobile/core/theme/app_theme.dart';
 import 'package:mobile/features/commitments/presentation/commitments_screen.dart';
 import 'package:mobile/features/commitments/presentation/add_commitment_screen.dart';
 import 'package:mobile/features/setup/presentation/commitments_setup_screen.dart';
+import 'package:mobile/features/bank_parser/data/models/field_confidence.dart';
+import 'package:mobile/features/bank_parser/data/models/parsed_bank_transaction.dart';
 import 'package:mobile/features/bank_parser/presentation/review_detected_transaction_screen.dart';
 import 'package:mobile/features/bank_parser/presentation/parser_debug_screen.dart';
 import 'package:mobile/l10n/app_localizations.dart';
@@ -82,12 +84,31 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      await tester.pumpWidget(createTestWidget(const ReviewDetectedTransactionScreen()));
+      final syntheticTx = ParsedBankTransactionDto(
+        bank: 'SyntheticBank',
+        transactionType: 'PURCHASE',
+        amount: 250.00,
+        merchant: 'SYNTHETIC LEASING CO',
+        transactionDate: DateTime.utc(2026, 3, 1, 9, 0),
+        category: 'Car',
+        confidence: const FieldConfidence(
+          overall: 0.95,
+          amount: 1.0,
+          merchant: 0.95,
+          date: 0.95,
+          transactionType: 0.95,
+        ),
+        messageHash: 'synthetic-ui-hash-1',
+      );
+
+      await tester.pumpWidget(
+        createTestWidget(ReviewDetectedTransactionScreen(transaction: syntheticTx)),
+      );
       await tester.pump(const Duration(milliseconds: 50));
       await tester.pump(const Duration(milliseconds: 50));
 
       expect(find.byType(ReviewDetectedTransactionScreen), findsOneWidget);
-      expect(find.text('AL RAJHI BANK LEASING'), findsAtLeastNWidgets(1));
+      expect(find.text('SYNTHETIC LEASING CO'), findsAtLeastNWidgets(1));
     });
 
     testWidgets('ParserDebugScreen renders presets and analyzer', (WidgetTester tester) async {

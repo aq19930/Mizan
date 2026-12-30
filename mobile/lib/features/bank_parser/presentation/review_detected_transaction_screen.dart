@@ -7,17 +7,17 @@ import '../../../core/theme/app_colors.dart';
 import '../../../shared/widgets/mizan_app_bar.dart';
 import '../../../shared/widgets/mizan_button.dart';
 import '../../../shared/widgets/mizan_card.dart';
+import '../../../shared/widgets/mizan_empty_state.dart';
 import '../../budgets/presentation/budget_provider.dart';
 import '../../commitments/presentation/commitments_provider.dart';
 import '../../home/presentation/dashboard_provider.dart';
 import '../../transactions/data/models/transaction_model.dart';
 import '../../transactions/presentation/transactions_provider.dart';
-import '../data/models/field_confidence.dart';
 import '../data/models/parsed_bank_transaction.dart';
 import '../data/models/transaction_direction.dart';
 import '../services/commitment_matcher_service.dart';
 
-class ReviewDetectedTransactionScreen extends ConsumerStatefulWidget {
+class ReviewDetectedTransactionScreen extends StatelessWidget {
   final ParsedBankTransactionDto? transaction;
 
   const ReviewDetectedTransactionScreen({
@@ -26,10 +26,64 @@ class ReviewDetectedTransactionScreen extends ConsumerStatefulWidget {
   });
 
   @override
-  ConsumerState<ReviewDetectedTransactionScreen> createState() => _ReviewDetectedTransactionScreenState();
+  Widget build(BuildContext context) {
+    final tx = transaction;
+    if (tx == null) {
+      final isArabic = Localizations.localeOf(context).languageCode == 'ar';
+      return Scaffold(
+        appBar: MizanAppBar(
+          title: isArabic
+              ? 'مراجعة العملية المرصودة'
+              : 'Review Detected Transaction',
+        ),
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                MizanEmptyState(
+                  icon: Icons.receipt_long_outlined,
+                  title: isArabic
+                      ? 'لا توجد عملية مرصودة للمراجعة'
+                      : 'No Detected Transaction to Review',
+                  description: isArabic
+                      ? 'يجب فتح هذه الشاشة من رسالة بنكية مرصودة فعلية. لا تُعرض أو تُحفظ بيانات تجريبية.'
+                      : 'Open this screen from an actual detected bank message. Demo data is never shown or saved.',
+                ),
+                const SizedBox(height: 20),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: MizanButton(
+                    text: isArabic ? 'رجوع' : 'Back',
+                    isOutlined: true,
+                    onPressed: () => Navigator.of(context).maybePop(false),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return _ReviewDetectedTransactionBody(transaction: tx);
+  }
 }
 
-class _ReviewDetectedTransactionScreenState extends ConsumerState<ReviewDetectedTransactionScreen> {
+class _ReviewDetectedTransactionBody extends ConsumerStatefulWidget {
+  final ParsedBankTransactionDto transaction;
+
+  const _ReviewDetectedTransactionBody({required this.transaction});
+
+  @override
+  ConsumerState<_ReviewDetectedTransactionBody> createState() =>
+      _ReviewDetectedTransactionBodyState();
+}
+
+class _ReviewDetectedTransactionBodyState
+    extends ConsumerState<_ReviewDetectedTransactionBody> {
   late ParsedBankTransactionDto _tx;
   late final TextEditingController _amountController;
   late final TextEditingController _feeController;
@@ -61,7 +115,7 @@ class _ReviewDetectedTransactionScreenState extends ConsumerState<ReviewDetected
   @override
   void initState() {
     super.initState();
-    _tx = widget.transaction ?? _sampleDetectedTx;
+    _tx = widget.transaction;
     _selectedType = _editableTypes.contains(_tx.transactionType)
         ? _tx.transactionType
         : 'PURCHASE';
@@ -127,29 +181,6 @@ class _ReviewDetectedTransactionScreenState extends ConsumerState<ReviewDetected
       rawMessagePreserved: _tx.rawMessagePreserved,
     );
   }
-
-  static final ParsedBankTransactionDto _sampleDetectedTx = ParsedBankTransactionDto(
-    bank: 'AlRajhiBank',
-    transactionType: 'PURCHASE',
-    amount: 1250.00,
-    merchant: 'AL RAJHI BANK LEASING',
-    normalizedMerchant: 'AL RAJHI BANK LEASING',
-    cardLast4: '4019',
-    transactionDate: DateTime.now(),
-    reportedBalance: 12845.50,
-    referenceNumber: 'TX-984210',
-    category: 'Car',
-    confidence: const FieldConfidence(
-      overall: 0.96,
-      amount: 1.0,
-      merchant: 0.95,
-      date: 0.98,
-      transactionType: 0.95,
-    ),
-    messageHash: 'hash-sample-123',
-    rawMessagePreserved:
-        'شراء عبر مدى: بمبلغ 1250.00 ر.س من بطاقة مدى *4019 لدى AL RAJHI BANK LEASING في 2026/09/11 09:15. الرصيد: 12845.50 ر.س. الرقم المرجعي: TX-984210.',
-  );
 
   Future<void> _confirmAndSave(CommitmentMatchResult matchResult) async {
     if (_isSaving) return;

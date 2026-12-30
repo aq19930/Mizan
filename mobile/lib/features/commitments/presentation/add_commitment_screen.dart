@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mobile/l10n/app_localizations.dart';
+import '../../../core/date/riyadh_date.dart';
+import '../../../core/money/sar_money.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/widgets/mizan_app_bar.dart';
 import '../../../shared/widgets/mizan_button.dart';
@@ -25,7 +27,7 @@ class _AddCommitmentScreenState extends ConsumerState<AddCommitmentScreen> {
   String _selectedCategory = 'Housing';
   String _selectedFrequency = 'Monthly';
   String _selectedPriority = 'Medium';
-  DateTime _selectedDueDate = DateTime.now().add(const Duration(days: 7));
+  DateTime _selectedDueDate = RiyadhDate.todayInRiyadh().add(const Duration(days: 7));
   bool _isLoading = false;
 
   final List<Map<String, String>> _categories = [
@@ -71,11 +73,12 @@ class _AddCommitmentScreenState extends ConsumerState<AddCommitmentScreen> {
   }
 
   Future<void> _pickDueDate() async {
+    final todayRiyadh = RiyadhDate.todayInRiyadh();
     final picked = await showDatePicker(
       context: context,
       initialDate: _selectedDueDate,
-      firstDate: DateTime.now().subtract(const Duration(days: 30)),
-      lastDate: DateTime.now().add(const Duration(days: 365 * 3)),
+      firstDate: todayRiyadh.subtract(const Duration(days: 30)),
+      lastDate: todayRiyadh.add(const Duration(days: 365 * 3)),
       builder: (context, child) {
         return Theme(
           data: Theme.of(context).copyWith(
@@ -91,15 +94,16 @@ class _AddCommitmentScreenState extends ConsumerState<AddCommitmentScreen> {
     );
 
     if (picked != null) {
-      setState(() => _selectedDueDate = picked);
+      setState(() => _selectedDueDate = RiyadhDate.calendarDayAsUtcMidnight(picked));
     }
   }
 
   Future<void> _submit() async {
+    if (_isLoading) return;
     if (!_formKey.currentState!.validate()) return;
 
-    final amount = double.tryParse(_amountController.text.trim()) ?? 0.0;
-    if (amount <= 0) {
+    final amountMinor = SarMoney.tryParseStrictInputMinor(_amountController.text);
+    if (amountMinor == null || amountMinor <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('يرجى إدخال مبلغ صحيح أكبر من الصفر'),
@@ -115,9 +119,9 @@ class _AddCommitmentScreenState extends ConsumerState<AddCommitmentScreen> {
       await ref.read(commitmentsProvider.notifier).addCommitment(
             title: _titleController.text.trim(),
             category: _selectedCategory,
-            amount: amount,
+            amount: SarMoney.toApiJsonNumber(amountMinor),
             frequency: _selectedFrequency,
-            dueDate: _selectedDueDate,
+            dueDate: RiyadhDate.calendarDayAsUtcMidnight(_selectedDueDate),
             priority: _selectedPriority,
             merchant: _merchantController.text.trim().isNotEmpty ? _merchantController.text.trim() : null,
             notes: _notesController.text.trim().isNotEmpty ? _notesController.text.trim() : null,

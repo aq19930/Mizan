@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/date/riyadh_date.dart';
 import '../../../core/network/dio_client.dart';
 import '../data/models/commitment_model.dart';
 
@@ -31,10 +32,12 @@ class CommitmentsNotifier
     String currency = 'SAR',
     required String frequency,
     required DateTime dueDate,
+    DateTime? startDate,
     String priority = 'Medium',
     String? merchant,
     String? notes,
   }) async {
+    final effectiveStart = startDate ?? RiyadhDate.todayInRiyadh();
     await _ref
         .read(dioProvider)
         .post(
@@ -46,8 +49,8 @@ class CommitmentsNotifier
             'amount': amount,
             'currency': currency,
             'frequency': frequency,
-            'startDate': DateTime.now().toUtc().toIso8601String(),
-            'dueDate': dueDate.toUtc().toIso8601String(),
+            'startDate': RiyadhDate.formatCalendarDayIsoUtc(effectiveStart),
+            'dueDate': RiyadhDate.formatCalendarDayIsoUtc(dueDate),
             'priority': priority,
             'merchant': merchant,
           },

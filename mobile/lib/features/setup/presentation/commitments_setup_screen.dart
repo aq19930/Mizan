@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mobile/l10n/app_localizations.dart';
+import '../../../core/date/riyadh_date.dart';
 import '../../../core/routing/app_router.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/widgets/mizan_app_bar.dart';
@@ -158,7 +159,7 @@ class _CommitmentsSetupScreenState extends ConsumerState<CommitmentsSetupScreen>
           category: draft.category,
           amount: draft.amount,
           frequency: 'Monthly',
-          dueDate: DateTime.now().add(const Duration(days: 15)),
+          dueDate: RiyadhDate.todayInRiyadh().add(const Duration(days: 15)),
           priority: 'Medium',
         );
       }
