@@ -281,6 +281,9 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                       onTap: _isLoading
                           ? null
                           : () {
+                              if (_transactionType == TransactionTypeCode.purchase) {
+                                return;
+                              }
                               setState(() {
                                 _transactionType = TransactionTypeCode.purchase;
                                 _errorMessage = null;
@@ -300,6 +303,9 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                       onTap: _isLoading
                           ? null
                           : () {
+                              if (_transactionType == TransactionTypeCode.deposit) {
+                                return;
+                              }
                               setState(() {
                                 _transactionType = TransactionTypeCode.deposit;
                                 _errorMessage = null;
@@ -451,9 +457,10 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                     onSelected: _isLoading
                         ? null
                         : (selected) {
-                            if (selected) {
+                            final nextKey = cat['key']!;
+                            if (selected && _selectedCategory != nextKey) {
                               setState(() {
-                                _selectedCategory = cat['key']!;
+                                _selectedCategory = nextKey;
                                 _isConflictState = false;
                                 _errorMessage = null;
                                 _draftReferenceNumber = null;

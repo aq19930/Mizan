@@ -81,7 +81,7 @@ class DashboardModel {
 
   DashboardModel({
     required this.currentBalance,
-    this.committedAmount = 1592.0,
+    this.committedAmount = 0.0,
     double? availableToSpend,
     required this.spentToday,
     required this.dailyLimit,
@@ -92,7 +92,7 @@ class DashboardModel {
     this.upcomingCommitments = const [],
     required this.aiInsightAr,
     required this.aiInsightEn,
-  }) : availableToSpend = availableToSpend ?? (currentBalance - 1592.0 > 0 ? currentBalance - 1592.0 : 0.0);
+  }) : availableToSpend = availableToSpend ?? (currentBalance - committedAmount > 0 ? currentBalance - committedAmount : 0.0);
 
   factory DashboardModel.fromJson(Map<String, dynamic> json) {
     final rawRecent = json['recentTransactions'] as List? ?? [];
@@ -100,7 +100,7 @@ class DashboardModel {
     final rawUpcoming = json['upcomingCommitments'] as List? ?? [];
 
     final balance = (json['currentBalance'] as num?)?.toDouble() ?? 0.0;
-    final committed = (json['committedAmount'] as num?)?.toDouble() ?? 1592.0;
+    final committed = (json['committedAmount'] as num?)?.toDouble() ?? 0.0;
     final available = (json['availableToSpend'] as num?)?.toDouble() ?? (balance - committed > 0 ? balance - committed : 0.0);
 
     return DashboardModel(

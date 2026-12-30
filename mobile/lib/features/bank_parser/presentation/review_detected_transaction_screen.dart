@@ -568,6 +568,8 @@ class _ReviewDetectedTransactionBodyState
                               ),
                               onPressed: () {
                                 setState(() {
+                                  _selectedType = 'SALARY';
+                                  _merchantController.text = 'راتب شهري';
                                   _tx = ParsedBankTransactionDto(
                                     schemaVersion: _tx.schemaVersion,
                                     source: _tx.source,

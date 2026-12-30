@@ -38,17 +38,32 @@ val hasValidReleaseSigning =
         !releaseKeyAlias.isNullOrBlank() &&
         !releaseKeyPassword.isNullOrBlank()
 
+val releaseSigningBlockMessage =
+    "MIZAN release build blocked (SEC-13): external release signing credentials are required. " +
+        "Provide mobile/android/key.properties (git-ignored) or set MIZAN_UPLOAD_STORE_FILE, " +
+        "MIZAN_UPLOAD_STORE_PASSWORD, MIZAN_UPLOAD_KEY_ALIAS, and MIZAN_UPLOAD_KEY_PASSWORD. " +
+        "Fallback to debug signing is disabled."
+
 val isReleaseTaskRequested = gradle.startParameter.taskNames.any { taskName ->
     taskName.contains("Release", ignoreCase = true)
 }
 
 if (isReleaseTaskRequested && !hasValidReleaseSigning) {
-    throw GradleException(
-        "MIZAN release build blocked (SEC-13): external release signing credentials are required. " +
-            "Provide mobile/android/key.properties (git-ignored) or set MIZAN_UPLOAD_STORE_FILE, " +
-            "MIZAN_UPLOAD_STORE_PASSWORD, MIZAN_UPLOAD_KEY_ALIAS, and MIZAN_UPLOAD_KEY_PASSWORD. " +
-            "Fallback to debug signing is disabled."
-    )
+    throw GradleException(releaseSigningBlockMessage)
+}
+
+gradle.taskGraph.whenReady {
+    val hasReleaseTaskInGraph = allTasks.any { task ->
+        val n = task.name
+        n.contains("Release", ignoreCase = true) &&
+            (n.startsWith("assemble", ignoreCase = true) ||
+                n.startsWith("bundle", ignoreCase = true) ||
+                n.startsWith("package", ignoreCase = true) ||
+                n.startsWith("sign", ignoreCase = true))
+    }
+    if (hasReleaseTaskInGraph && !hasValidReleaseSigning) {
+        throw GradleException(releaseSigningBlockMessage)
+    }
 }
 
 android {
