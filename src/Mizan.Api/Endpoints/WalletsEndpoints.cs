@@ -10,6 +10,13 @@ namespace Mizan.Api.Endpoints;
 
 internal static class WalletsEndpoints
 {
+    // Only bootstrap writes share this primary key. Other wallets retain independent IDs.
+    internal static Guid FirstWalletId(Guid owner)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes($"Mizan:first-wallet:{owner:N}");
+        return new Guid(System.Security.Cryptography.SHA256.HashData(bytes).AsSpan(0, 16));
+    }
+
     internal static void MapWalletsEndpoints(this IEndpointRouteBuilder routes)
     {
         // -----------------------------------------------------------------------------
@@ -71,6 +78,7 @@ internal static class WalletsEndpoints
 
             var wallet = new Wallet
             {
+                Id = FirstWalletId(userId.Value),
                 UserId = userId.Value,
                 Name = req.Name,
                 InitialBalance = req.InitialBalance,
@@ -79,7 +87,16 @@ internal static class WalletsEndpoints
             };
 
             db.Wallets.Add(wallet);
-            await db.SaveChangesAsync();
+            try
+            {
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateException)
+            {
+                if (await db.Wallets.AnyAsync(w => w.Id == wallet.Id && w.UserId == userId.Value))
+                    return Results.Conflict();
+                throw;
+            }
 
             return Results.Ok(new WalletResponse(
                 wallet.Id,

@@ -67,15 +67,22 @@ internal static class CommitmentEndpoints
         _ => CommitmentPriority.Medium
     };
 
-    static DateTime CalculateNextDueDate(DateTime currentDue, CommitmentFrequency frequency) => frequency switch
+    static DateTime CalculateNextDueDate(DateTime currentDue, CommitmentFrequency frequency, int originalDay)
     {
-        CommitmentFrequency.Weekly => currentDue.AddDays(7),
-        CommitmentFrequency.Monthly => currentDue.AddMonths(1),
-        CommitmentFrequency.Quarterly => currentDue.AddMonths(3),
-        CommitmentFrequency.SemiAnnual => currentDue.AddMonths(6),
-        CommitmentFrequency.Annual => currentDue.AddYears(1),
-        _ => currentDue
-    };
+        if (frequency == CommitmentFrequency.Weekly) return currentDue.AddDays(7);
+        int months = frequency switch
+        {
+            CommitmentFrequency.Monthly => 1,
+            CommitmentFrequency.Quarterly => 3,
+            CommitmentFrequency.SemiAnnual => 6,
+            CommitmentFrequency.Annual => 12,
+            _ => 0
+        };
+        if (months == 0) return currentDue;
+        var next = currentDue.AddMonths(months);
+        var day = Math.Min(originalDay, DateTime.DaysInMonth(next.Year, next.Month));
+        return next.AddDays(day - next.Day);
+    }
 
     internal static CommitmentResponse MapCommitmentToResponse(FinancialCommitment c)
     {
@@ -276,6 +283,10 @@ internal static class CommitmentEndpoints
                 !await db.Transactions.AnyAsync(t => t.Id == transactionId && t.UserId == userId.Value))
                 return Results.NotFound();
 
+            if (req.TransactionId.HasValue &&
+                await db.CommitmentOccurrences.AnyAsync(o => o.ActualTransactionId == req.TransactionId))
+                return Results.Conflict();
+
             // Find occurrence to mark as paid
             CommitmentOccurrence? occurrence = null;
             if (req.OccurrenceId.HasValue)
@@ -316,7 +327,7 @@ internal static class CommitmentEndpoints
 
             if (commitment.IsRecurring)
             {
-                commitment.NextDueDate = CalculateNextDueDate(commitment.NextDueDate, commitment.Frequency);
+                commitment.NextDueDate = CalculateNextDueDate(commitment.NextDueDate, commitment.Frequency, commitment.DueDate.Day);
                 commitment.IsPaid = false;
 
                 // Add next pending occurrence
@@ -335,7 +346,17 @@ internal static class CommitmentEndpoints
             }
 
             commitment.UpdatedAt = now;
-            await db.SaveChangesAsync();
+            try
+            {
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateException) when (req.TransactionId.HasValue)
+            {
+                // The unique link can be claimed after the ownership check.
+                if (await db.CommitmentOccurrences.AnyAsync(o => o.ActualTransactionId == req.TransactionId))
+                    return Results.Conflict();
+                throw;
+            }
 
             return Results.Ok(MapCommitmentToResponse(commitment));
         }).RequireAuthorization();

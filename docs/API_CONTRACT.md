@@ -110,3 +110,7 @@ Public means no JWT required. Auth routes validate credentials, tickets or codes
 - POST /api/transactions/detected accepts an optional messageHash (up to 256 UTF-16 units). Reuse the same nonblank hash per owner on retries. Blank hashes provide no deduplication. Negative fees return 400.
 - POST /api/commitments/{id}/mark-paid returns 404 for unknown or foreign transaction or occurrence references and 409 for an already paid one-time commitment or specified paid occurrence. For recurring retries always send the original occurrenceId. Omitting it selects the next pending occurrence. No wallet debit is introduced.
 - Concurrent updates can return 409. Refresh and reconcile before retrying. Detected writes attempt up to three saves after reloading on contention.
+
+## Phase 1.15
+- POST /api/commitments/{id}/mark-paid returns 409 if another occurrence already uses the owned transaction. A recurring calendar schedule retains the original due day, clamping only in months that lack that day. Weekly intervals remain seven days.
+- Racing first POST /api/wallets calls share a bootstrap key. A concurrent loser can receive 409 and should reload wallets before acting. Detected postings retry against the winner. A client must retain its message hash across retries.

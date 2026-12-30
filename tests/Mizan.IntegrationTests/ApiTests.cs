@@ -70,6 +70,21 @@ public class ApiTests
                 (await client.PostAsJsonAsync(path, new { transactionId = Guid.NewGuid() })).StatusCode);
             (await client.PostAsJsonAsync(path, new { transactionId = posted.GetProperty("id").GetGuid() })).EnsureSuccessStatusCode();
             Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(path, new { })).StatusCode);
+            var due = new DateTime(2028, 1, 31, 12, 0, 0, DateTimeKind.Utc);
+            var monthly = new { title="Rent", category="Housing", amount=100, currency="SAR",
+                frequency="Monthly", startDate=due, dueDate=due, isRecurring=true, autoRenew=false };
+            var rent = await client.PostAsJsonAsync("commitments", monthly);
+            var rentId = (await rent.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>())
+                .GetProperty("id").GetGuid();
+            var settle = $"commitments/{rentId}/mark-paid";
+            Assert.Equal(HttpStatusCode.Conflict,
+                (await client.PostAsJsonAsync(settle, new { transactionId = posted.GetProperty("id").GetGuid() })).StatusCode);
+            foreach (var expected in new[] { due.AddMonths(1), due.AddMonths(2) })
+            {
+                var response = await client.PostAsJsonAsync(settle, new { });
+                var updated = await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>();
+                Assert.Equal(expected, updated.GetProperty("nextDueDate").GetDateTime());
+            }
             Assert.Single((await client.GetFromJsonAsync<object[]>("transactions"))!);
         }
         finally { if (!server.HasExited) { server.Kill(); await server.WaitForExitAsync(); } }

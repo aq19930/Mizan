@@ -39,3 +39,7 @@ Phase 1 removes automatic relational schema creation. Explicit migration mode is
 ## Phase 1.11 · SQL Server
 InitialCreate now avoids cascade paths through Wallets and Transactions for empty databases. LedgerIntegrity reapplies both foreign keys for earlier installations. EF clears tracked optional occurrence links on transaction deletion. The database blocks dangling links. Wallet balance and timestamp plus commitment update time participate in optimistic concurrency.
 The new filtered unique index covers (UserId, RawMessageHash) for non-null hashes. The migration stops on duplicate or oversized legacy values. Review separately before rollout. No automatic cleanup, historical balance repair or live upgrade. Only fresh synthetic LocalDB schemas were exercised. Existing data and PostgreSQL remain unverified.
+
+## Phase 1.15
+LedgerIntegrity explicitly enables QUOTED_IDENTIFIER before creating the filtered index in SQL Server scripts. Regenerate pending scripts from this revision. No additional migration or data rewrite is required for completed installations.
+The API derives a stable initial wallet key from the authenticated owner only when a wallet is missing. The primary key serializes competing inserts. This does not constrain future additional wallets or merge existing duplicates. All writers must use the updated implementation before relying on this behavior.

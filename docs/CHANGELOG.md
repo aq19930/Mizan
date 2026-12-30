@@ -20,3 +20,6 @@ Phase 0 reference results were 85 Flutter tests, clean Dart analysis and success
 
 ## 2026-12-30 · 1.11 · local review
 - Address DB-01/02, SEC-02, FIN-001/003/007/009/011. See API_CONTRACT and DATABASE_SCHEMA for client and migration requirements. Independent review pending.
+
+## 2026-12-30 · 1.15
+DB-03, FIN-015, FIN-016 and FIN-017 addressed on phase1/retest-fixes. Independent retest pending. See API_CONTRACT and DATABASE_SCHEMA.

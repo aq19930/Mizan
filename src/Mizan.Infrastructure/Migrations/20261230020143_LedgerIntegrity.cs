@@ -37,12 +37,14 @@ namespace Mizan.Infrastructure.Migrations
                 oldType: "nvarchar(max)",
                 oldNullable: true);
 
+            // Filtered indexes require QUOTED_IDENTIFIER even under default sqlcmd settings.
+            migrationBuilder.Sql("SET QUOTED_IDENTIFIER ON;");
             migrationBuilder.CreateIndex(
                 name: "IX_Transactions_UserId_RawMessageHash",
                 table: "Transactions",
                 columns: new[] { "UserId", "RawMessageHash" },
                 unique: true,
-                filter: "\"RawMessageHash\" IS NOT NULL");
+                filter: "[RawMessageHash] IS NOT NULL");
 
             migrationBuilder.AddForeignKey(
                 name: "FK_CommitmentOccurrences_Transactions_ActualTransactionId",

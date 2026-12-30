@@ -207,10 +207,12 @@ internal static class TransactionsEndpoints
                 }
 
                 var wallet = await db.Wallets.FirstOrDefaultAsync(w => w.UserId == userId.Value);
+                bool creatingWallet = wallet == null;
                 if (wallet == null)
                 {
                     wallet = new Wallet
                     {
+                        Id = WalletsEndpoints.FirstWalletId(userId.Value),
                         UserId = userId.Value,
                         Name = "المحفظة الرئيسية",
                         InitialBalance = 0,
@@ -334,9 +336,12 @@ internal static class TransactionsEndpoints
                     db.ChangeTracker.Clear();
                     continue;
                 }
-                catch (DbUpdateException) when (hash != null)
+                catch (DbUpdateException) when (hash != null || creatingWallet)
                 {
                     db.ChangeTracker.Clear();
+                    if (creatingWallet && await db.Wallets.AnyAsync(w => w.Id == wallet.Id && w.UserId == userId.Value))
+                        continue;
+                    if (hash == null) throw;
                     if (!await db.Transactions.AnyAsync(t => t.UserId == userId.Value && t.RawMessageHash == hash))
                         throw;
                     continue;
