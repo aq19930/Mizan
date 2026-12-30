@@ -23,6 +23,8 @@ services:
         sync: false
       - key: Jwt__Key
         sync: false
+      - key: AI__Model
+        value: gemini-2.5-flash
       - key: AI__ApiKey
         sync: false
       - key: Jobs__InternalSecret

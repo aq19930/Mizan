@@ -1,24 +1,30 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/network/dio_client.dart';
+import 'package:flutter/material.dart';
 import 'package:mobile/l10n/app_localizations.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/widgets/mizan_app_bar.dart';
 import '../../../shared/widgets/mizan_button.dart';
 import '../../../shared/widgets/mizan_text_field.dart';
 
-class ForgotPasswordScreen extends StatefulWidget {
+class ForgotPasswordScreen extends ConsumerStatefulWidget {
   const ForgotPasswordScreen({super.key});
 
   @override
-  State<ForgotPasswordScreen> createState() => _ForgotPasswordScreenState();
+  ConsumerState<ForgotPasswordScreen> createState() =>
+      _ForgotPasswordScreenState();
 }
 
-class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
+class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   final _emailController = TextEditingController();
+  final code = TextEditingController(), password = TextEditingController();
   bool _isSent = false;
   bool _isLoading = false;
 
   @override
   void dispose() {
+    code.dispose();
+    password.dispose();
     _emailController.dispose();
     super.dispose();
   }
@@ -28,12 +34,32 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     if (!email.contains('@')) return;
 
     setState(() => _isLoading = true);
-    await Future.delayed(const Duration(milliseconds: 700));
-    if (mounted) {
-      setState(() {
-        _isLoading = false;
-        _isSent = true;
-      });
+    try {
+      final dio = ref.read(dioProvider);
+      if (!_isSent) {
+        await dio.post('/auth/forgot-password', data: {'email': email});
+        if (mounted) setState(() => _isSent = true);
+      } else {
+        await dio.post(
+          '/auth/reset-password',
+          data: {'code': code.text.trim(), 'password': password.text},
+        );
+        if (mounted) Navigator.pop(context);
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _isSent
+                  ? 'تحقق من الرمز وكلمة المرور'
+                  : 'تعذر طلب الرمز، حاول لاحقاً',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -48,44 +74,41 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 20.0),
           child: _isSent
-              ? Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Container(
-                        width: 72,
-                        height: 72,
-                        decoration: BoxDecoration(
-                          color: AppColors.accentBrightGreen.withValues(alpha: 0.15),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(Icons.mark_email_read_outlined, size: 40, color: AppColors.primaryDeepGreen),
+              ? ListView(
+                  children: [
+                    const Text('أدخل الرمز المرسل إلى بريدك إذا كان مسجلاً'),
+                    TextField(
+                      controller: code,
+                      decoration: const InputDecoration(
+                        labelText: 'رمز الاستعادة',
                       ),
-                      const SizedBox(height: 24),
-                      Text(
-                        l10n.resetLinkSent,
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
+                    ),
+                    TextField(
+                      controller: password,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'كلمة مرور جديدة (8 أحرف على الأقل)',
                       ),
-                      const SizedBox(height: 32),
-                      MizanButton(
-                        text: l10n.signIn,
-                        onPressed: () => Navigator.of(context).pop(),
-                      ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(height: 24),
+                    MizanButton(
+                      text: 'تغيير كلمة المرور',
+                      isLoading: _isLoading,
+                      onPressed: _sendReset,
+                    ),
+                  ],
                 )
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      l10n.forgotPasswordDesc,
+                      'أدخل بريدك لاستلام رمز إعادة التعيين',
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
-                            height: 1.5,
-                          ),
+                        color: isDark
+                            ? AppColors.darkTextSecondary
+                            : AppColors.lightTextSecondary,
+                        height: 1.5,
+                      ),
                     ),
                     const SizedBox(height: 28),
                     MizanTextField(
@@ -100,7 +123,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                       width: double.infinity,
                       height: 52,
                       child: MizanButton(
-                        text: l10n.sendResetLink,
+                        text: 'إرسال الرمز',
                         isLoading: _isLoading,
                         onPressed: _sendReset,
                       ),

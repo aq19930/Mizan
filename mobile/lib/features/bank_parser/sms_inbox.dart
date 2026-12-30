@@ -1,0 +1,358 @@
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/network/dio_client.dart';
+import '../../core/notifications/notification_service.dart';
+import '../home/presentation/dashboard_provider.dart';
+import '../commitments/presentation/commitments_provider.dart';
+import '../transactions/presentation/transactions_provider.dart';
+import 'sms_analysis.dart';
+
+class SmsInbox extends ConsumerStatefulWidget {
+  const SmsInbox({super.key});
+  @override
+  ConsumerState<SmsInbox> createState() => _Inbox();
+}
+
+class _Inbox extends ConsumerState<SmsInbox> {
+  final input = TextEditingController();
+  bool enabled = false, busy = false;
+  String? owner;
+  Map<String, Map<String, dynamic>> queue = {};
+  bool get android =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  @override
+  void dispose() {
+    input.dispose();
+    super.dispose();
+  }
+
+  void hint(String msg) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
+  }
+
+  Future<void> load() async {
+    final store = ref.read(secureStorageProvider);
+    final all = await store.readAll();
+    owner = all['owner'];
+    final on =
+        android &&
+        owner != null &&
+        all['smsOwner'] == owner &&
+        await smsChannel.invokeMethod<bool>('allowed') == true;
+    if (!mounted) return;
+    setState(() {
+      enabled = on;
+      queue = {
+        for (final e in all.entries)
+          if (e.key.startsWith('review.$owner.') && e.value != 'done')
+            e.key: jsonDecode(e.value),
+      };
+    });
+  }
+
+  Future<void> toggle(bool value) async {
+    final store = ref.read(secureStorageProvider);
+    if (value) {
+      if (!await NotificationService().requestPermissions() ||
+          await smsChannel.invokeMethod<bool>('enable') != true) {
+        hint('فعّل أذونات الرسائل والإشعارات من إعدادات الجهاز');
+        return;
+      }
+      await store.write(key: 'smsOwner', value: owner);
+    } else {
+      await store.delete(key: 'smsOwner');
+    }
+    await load();
+  }
+
+  Future<void> manual() async {
+    final item = extractSms(input.text.trim(), '', 0);
+    if (item == null) {
+      hint(
+        'لم نجد عملية بالريال قابلة للمراجعة، أو تحتوي الرسالة على رمز أمان',
+      );
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      final store = ref.read(secureStorageProvider);
+      final key = "review.$owner.${item['hash']}";
+      if (await store.containsKey(key: key)) {
+        hint('سبق تحليل هذه الرسالة');
+        return;
+      }
+      item['time'] = DateTime.now().millisecondsSinceEpoch;
+      await classify(item, ref.read(dioProvider));
+      await store.write(key: key, value: jsonEncode(item));
+      if (mounted) {
+        input.clear();
+        await load();
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('مراجعة الرسائل والفواتير')),
+    body: RefreshIndicator(
+      onRefresh: load,
+      child: ListView(
+        padding: const EdgeInsets.all(18),
+        children: [
+          const Text(
+            'يُستخرج المبلغ على جهازك. عند التفعيل أو التحليل اليدوي نرسل إلى Gemini عبر ميزان كلمات تصنيف فقط، دون النص أو المبلغ أو المرسل. لا نحفظ عملية في حسابك إلا بموافقتك.',
+          ),
+          if (android)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('تحليل رسائل SMS الجديدة'),
+              subtitle: const Text(
+                'يشمل رسائل البنوك ومقدمي الخدمات بالريال السعودي',
+              ),
+              value: enabled,
+              onChanged: owner == null ? null : toggle,
+            ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: input,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              border: OutlineInputBorder(),
+              labelText: 'الصق رسالة مالية بدون رموز تحقق',
+            ),
+          ),
+          FilledButton.icon(
+            onPressed: busy || owner == null ? null : manual,
+            icon: const Icon(Icons.auto_awesome),
+            label: Text(busy ? 'جارٍ التحليل…' : 'تحليل الرسالة'),
+          ),
+          const Divider(height: 36),
+          Text(
+            'بانتظار موافقتك (${queue.length})',
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+          for (final e in queue.entries)
+            _Review(
+              key: ValueKey(e.key),
+              storageKey: e.key,
+              item: e.value,
+              reload: load,
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
+class _Review extends ConsumerStatefulWidget {
+  final String storageKey;
+  final Map<String, dynamic> item;
+  final Future<void> Function() reload;
+  const _Review({
+    super.key,
+    required this.storageKey,
+    required this.item,
+    required this.reload,
+  });
+  @override
+  ConsumerState<_Review> createState() => _ReviewState();
+}
+
+class _ReviewState extends ConsumerState<_Review> {
+  late String kind = widget.item['kind'];
+  late final amount = TextEditingController(
+    text: widget.item['amount'].toString(),
+  );
+  final name = TextEditingController();
+  DateTime? due;
+  bool busy = false;
+  @override
+  void dispose() {
+    amount.dispose();
+    name.dispose();
+    super.dispose();
+  }
+
+  void hint(String msg) {
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
+  }
+
+  Future<void> decide(bool approve) async {
+    if (busy) return;
+    final n = double.tryParse(amount.text);
+    final bill = kind == 'DUE';
+    if (approve &&
+        (kind.isEmpty ||
+            n == null ||
+            !n.isFinite ||
+            n <= 0 ||
+            n > 999999999 ||
+            (n * 100 - (n * 100).round()).abs() > 0.00001)) {
+      hint('راجع المبلغ ونوع العملية');
+      return;
+    }
+    if (approve && bill && due == null) {
+      hint('اختر تاريخ استحقاق الفاتورة');
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      final store = ref.read(secureStorageProvider);
+      final owner = await store.read(key: 'owner');
+      if (owner == null || !widget.storageKey.startsWith('review.$owner.')) {
+        return;
+      }
+      if (approve) {
+        final title = name.text.trim().isEmpty
+            ? labels[kind]!
+            : name.text.trim();
+        final date = DateTime.fromMillisecondsSinceEpoch(
+          widget.item['time'],
+          isUtc: true,
+        ).toIso8601String();
+        final hash = widget.item['hash'];
+        await ref
+            .read(dioProvider)
+            .post(
+              bill ? '/commitments' : '/transactions/detected',
+              data: {
+                'amount': n,
+                'currency': 'SAR',
+                if (bill) ...{
+                  'title': title,
+                  'category': 'Utilities',
+                  'frequency': 'OneTime',
+                  'isRecurring': false,
+                  'autoRenew': false,
+                  'startDate': date,
+                  'dueDate': due!.toUtc().toIso8601String(),
+                  'reference': 'sms:$hash',
+                } else ...{
+                  'type': kind,
+                  'merchant': title,
+                  'transactionDate': date,
+                  'source': 'SMS',
+                  'confidence': 1.0,
+                  'messageHash': hash,
+                  'parserVersion': 'sms-2',
+                },
+              },
+            );
+        if (mounted) {
+          ref.invalidate(dashboardProvider);
+          ref.invalidate(transactionsProvider);
+          ref.invalidate(commitmentsProvider);
+        }
+      }
+      await store.write(key: widget.storageKey, value: 'done');
+      hint(approve ? 'تمت الإضافة' : 'تم الرفض بدون إضافة');
+      if (mounted) await widget.reload();
+    } catch (_) {
+      hint('تعذر تأكيد العملية، حاول مجدداً');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final item = widget.item;
+    final stamp = DateTime.fromMillisecondsSinceEpoch(
+      item['time'],
+    ).toString().substring(0, 16);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              "${item['ai'] ? 'Gemini' : 'تحليل محلي'} • ${item['sender']} • $stamp",
+            ),
+            if (item['multiple'] == true)
+              const Text(
+                'ورد أكثر من مبلغ. تأكد من مبلغ العملية قبل الموافقة.',
+              ),
+            DropdownButtonFormField<String>(
+              initialValue: kind.isEmpty ? null : kind,
+              hint: const Text('اختر النوع'),
+              isExpanded: true,
+              items: [
+                for (final k in labels.keys)
+                  DropdownMenuItem(value: k, child: Text(labels[k]!)),
+              ],
+              onChanged: busy ? null : (v) => setState(() => kind = v!),
+            ),
+            TextField(
+              controller: amount,
+              enabled: !busy,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              decoration: const InputDecoration(labelText: 'المبلغ بالريال'),
+            ),
+            TextField(
+              controller: name,
+              enabled: !busy,
+              decoration: const InputDecoration(
+                labelText: 'اسم الجهة (اختياري)',
+              ),
+            ),
+            if (kind == 'DUE')
+              OutlinedButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final d = await showDatePicker(
+                          context: context,
+                          firstDate: DateTime(2000),
+                          lastDate: DateTime(2100),
+                          initialDate: due ?? DateTime.now(),
+                        );
+                        if (d != null && mounted) {
+                          setState(
+                            () => due = DateTime(d.year, d.month, d.day, 12),
+                          );
+                        }
+                      },
+                child: Text(
+                  due == null
+                      ? 'اختر تاريخ الاستحقاق'
+                      : due.toString().substring(0, 10),
+                ),
+              ),
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: busy ? null : () => decide(true),
+              child: Text(
+                kind == 'DUE'
+                    ? 'موافقة • إضافة التزام دون خصم'
+                    : credits.contains(kind)
+                    ? 'موافقة • إضافة دخل'
+                    : 'موافقة • تسجيل مصروف',
+              ),
+            ),
+            TextButton(
+              onPressed: busy ? null : () => decide(false),
+              child: const Text('رفض الإضافة'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

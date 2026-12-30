@@ -287,12 +287,14 @@ public class GeminiProvider : IAIProvider
     private readonly string? _apiKey;
     private readonly ILogger<GeminiProvider> _logger;
 
+    private readonly string _model;
     public string ProviderName => "Gemini";
 
     public GeminiProvider(HttpClient http, IConfiguration config, ILogger<GeminiProvider> logger)
     {
         _http = http;
-        _apiKey = config["AI:GeminiApiKey"] ?? config["AI:ApiKey"] ?? config["Gemini:ApiKey"];
+        _model = config["AI:Model"] ?? "gemini-2.5-flash";
+        _apiKey = new[] { config["AI:ApiKey"], config["AI:GeminiApiKey"], config["Gemini:ApiKey"] }.FirstOrDefault(k => !string.IsNullOrWhiteSpace(k) && !k.Contains("YOUR", StringComparison.OrdinalIgnoreCase) && !k.Contains("HERE", StringComparison.OrdinalIgnoreCase));
         _logger = logger;
     }
 
@@ -307,7 +309,7 @@ public class GeminiProvider : IAIProvider
 
         try
         {
-            var url = $"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={_apiKey}";
+            var url = $"https://generativelanguage.googleapis.com/v1beta/models/{_model}:generateContent";
             var requestBody = new
             {
                 system_instruction = new { parts = new[] { new { text = systemPrompt } } },
@@ -317,7 +319,9 @@ public class GeminiProvider : IAIProvider
                 }
             };
 
-            var res = await _http.PostAsJsonAsync(url, requestBody);
+            using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(requestBody) };
+            request.Headers.Add("x-goog-api-key", _apiKey);
+            using var res = await _http.SendAsync(request);
             if (!res.IsSuccessStatusCode)
             {
                 _logger.LogWarning("Gemini API returned status {Status}. Using local provider fallback.", res.StatusCode);

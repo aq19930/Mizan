@@ -16,10 +16,13 @@ public class JwtTokenService : IJwtTokenService
 
     public JwtTokenService(IConfiguration configuration)
     {
-        _secretKey = configuration["Jwt:Key"] ?? "MizanSecretSuperKeyForJwtSigning_2026_SaudiArabia_SecureToken12345!";
+        _secretKey = configuration["Jwt:Key"] ?? throw new InvalidOperationException("Missing signing key");
         _issuer = configuration["Jwt:Issuer"] ?? "MizanApi";
         _audience = configuration["Jwt:Audience"] ?? "MizanMobile";
     }
+
+    public static string Version(User user, string key) => Convert.ToHexString(
+        HMACSHA256.HashData(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(user.PasswordHash)));
 
     public string GenerateAccessToken(User user)
     {
@@ -29,6 +32,7 @@ public class JwtTokenService : IJwtTokenService
         var claims = new List<Claim>
         {
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
+            new Claim("version", Version(user, _secretKey)),
             new Claim(ClaimTypes.Email, user.Email),
             new Claim(ClaimTypes.Name, user.FullName),
             new Claim("PreferredLanguage", user.PreferredLanguage),
@@ -38,7 +42,7 @@ public class JwtTokenService : IJwtTokenService
         var tokenDescriptor = new SecurityTokenDescriptor
         {
             Subject = new ClaimsIdentity(claims),
-            Expires = DateTime.UtcNow.AddDays(7),
+            Expires = DateTime.UtcNow.AddMinutes(15),
             Issuer = _issuer,
             Audience = _audience,
             SigningCredentials = new SigningCredentials(new SymmetricSecurityKey(key), SecurityAlgorithms.HmacSha256Signature)

@@ -25,82 +25,78 @@ class AuthRepository {
     String preferredLanguage = 'ar',
     String preferredCurrency = 'SAR',
   }) async {
-    try {
-      final response = await _dio.post('/auth/register', data: {
+    final response = await _dio.post(
+      '/auth/register',
+      data: {
         'fullName': fullName,
         'email': email,
         'password': password,
         'preferredLanguage': preferredLanguage,
         'preferredCurrency': preferredCurrency,
-      });
+      },
+    );
 
-      final data = response.data;
-      final accessToken = data['accessToken'] as String?;
-      final refreshToken = data['refreshToken'] as String?;
-
-      if (accessToken != null) {
-        await _storage.write(key: AppConstants.storageKeyAccessToken, value: accessToken);
-      }
-      if (refreshToken != null) {
-        await _storage.write(key: AppConstants.storageKeyRefreshToken, value: refreshToken);
-      }
-
-      return UserModel.fromJson(data);
-    } catch (_) {
-      // Standalone fallback: simulate registration
-      final mockUser = UserModel(
-        id: 'mock-user-1',
-        email: email,
-        fullName: fullName,
-        preferredLanguage: preferredLanguage,
-        preferredCurrency: preferredCurrency,
-      );
-      await _storage.write(key: AppConstants.storageKeyAccessToken, value: 'mock_token_123');
-      return mockUser;
-    }
+    return _accept(response.data);
   }
 
   Future<UserModel> login({
     required String email,
     required String password,
   }) async {
-    try {
-      final response = await _dio.post('/auth/login', data: {
-        'email': email,
-        'password': password,
-      });
+    final response = await _dio.post(
+      '/auth/login',
+      data: {'email': email, 'password': password},
+    );
 
-      final data = response.data;
-      final accessToken = data['accessToken'] as String?;
-      final refreshToken = data['refreshToken'] as String?;
+    return _accept(response.data);
+  }
 
-      if (accessToken != null) {
-        await _storage.write(key: AppConstants.storageKeyAccessToken, value: accessToken);
-      }
-      if (refreshToken != null) {
-        await _storage.write(key: AppConstants.storageKeyRefreshToken, value: refreshToken);
-      }
-
-      return UserModel.fromJson(data);
-    } catch (_) {
-      // Standalone fallback: simulate login
-      final mockUser = UserModel(
-        id: 'mock-user-1',
-        email: email,
-        fullName: email.split('@').first,
-      );
-      await _storage.write(key: AppConstants.storageKeyAccessToken, value: 'mock_token_123');
-      return mockUser;
+  Future<UserModel> _accept(Map<String, dynamic> data) async {
+    final user = UserModel.fromJson(data);
+    final access = data['accessToken'] as String;
+    final refresh = data['refreshToken'] as String;
+    if (user.id.isEmpty || access.isEmpty || refresh.isEmpty) {
+      throw const FormatException();
     }
+    if (await _storage.read(key: 'smsOwner') != user.id) {
+      await _storage.delete(key: 'smsOwner');
+    }
+    await _storage.write(key: 'owner', value: user.id);
+    await _storage.write(
+      key: AppConstants.storageKeyRefreshToken,
+      value: refresh,
+    );
+    await _storage.write(
+      key: AppConstants.storageKeyAccessToken,
+      value: access,
+    );
+    return user;
+  }
+
+  Future<UserModel?> restore() async {
+    final token = await _storage.read(key: AppConstants.storageKeyAccessToken);
+    if (token == null || token.split('.').length != 3) return null;
+    final user = UserModel.fromJson((await _dio.get('/profile')).data);
+    await _storage.write(key: 'owner', value: user.id);
+    return user;
   }
 
   Future<void> logout() async {
-    await _storage.delete(key: AppConstants.storageKeyAccessToken);
-    await _storage.delete(key: AppConstants.storageKeyRefreshToken);
-  }
-
-  Future<bool> hasValidSession() async {
-    final token = await _storage.read(key: AppConstants.storageKeyAccessToken);
-    return token != null && token.isNotEmpty;
+    final token = await _storage.read(key: AppConstants.storageKeyRefreshToken);
+    for (final key in [
+      'smsOwner',
+      'owner',
+      AppConstants.storageKeyAccessToken,
+      AppConstants.storageKeyRefreshToken,
+    ]) {
+      await _storage.delete(key: key);
+    }
+    if (token != null) {
+      try {
+        await _dio
+            .post('/auth/logout', data: {'refreshToken': token})
+            .timeout(const Duration(seconds: 3));
+      } catch (_) {}
+    }
   }
 }

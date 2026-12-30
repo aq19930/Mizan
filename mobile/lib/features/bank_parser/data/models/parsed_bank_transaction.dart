@@ -141,7 +141,7 @@ class ParsedBankTransactionDto {
         'paymentMethod': paymentMethod,
         'salaryCandidate': salaryCandidate,
         'location': location?.toJson(),
-        'transactionDate': transactionDate.toIso8601String(),
+        'transactionDate': transactionDate.toUtc().toIso8601String(),
         'reportedBalance': reportedBalance,
         'referenceNumber': referenceNumber,
         'category': category,

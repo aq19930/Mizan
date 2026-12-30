@@ -122,6 +122,8 @@ class MoreScreen extends ConsumerWidget {
                       onTap: () => context.push(AppRoutes.commitments),
                     ),
                     const Divider(height: 1),
+                    _SettingsItem(icon:Icons.mark_email_unread_outlined,title:isArabic?'تحليل الرسائل والفواتير':'SMS and bills',trailing:const Icon(Icons.chevron_right),onTap:()=>context.push('/sms')),
+                    const Divider(height:1),
                     _SettingsItem(
                       icon: Icons.phonelink_lock,
                       title: l10n.bankParserPlayground,

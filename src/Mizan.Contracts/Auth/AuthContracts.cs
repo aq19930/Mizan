@@ -44,3 +44,5 @@ public record UserProfileResponse(
     string PreferredCurrency,
     DateTime CreatedAt
 );
+
+public record ResetPasswordRequest(string Code, string Password);

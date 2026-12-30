@@ -1,3 +1,5 @@
+import 'package:dio/dio.dart';
+import 'package:mobile/core/network/dio_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -19,7 +21,10 @@ void main() {
   });
 
   Widget createTestWidget(Widget child, {Locale locale = const Locale('ar')}) {
-    return ProviderScope(
+    final client=Dio()..interceptors.add(InterceptorsWrapper(onRequest:(opts,handler){
+      handler.resolve(Response(requestOptions:opts,statusCode:200,data:[]));
+    }));
+    return ProviderScope(overrides:[dioProvider.overrideWithValue(client)],
       child: MaterialApp(
         locale: locale,
         localizationsDelegates: AppLocalizations.localizationsDelegates,

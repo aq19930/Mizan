@@ -100,14 +100,7 @@ class _ReviewDetectedTransactionScreenState extends ConsumerState<ReviewDetected
         context.pop();
       }
     } catch (_) {
-      // Offline fallback
-      if (mounted) {
-        if (_linkWithCommitment && matchResult.hasMatch && matchResult.matchedCommitment != null) {
-          ref.read(commitmentsProvider.notifier).markPaid(matchResult.matchedCommitment!.id);
-        }
-        ref.invalidate(dashboardProvider);
-        context.pop();
-      }
+      if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(isArabic?'تعذر تأكيد الحفظ، حاول مجدداً':'Could not confirm save. Retry.')));
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
@@ -121,7 +114,7 @@ class _ReviewDetectedTransactionScreenState extends ConsumerState<ReviewDetected
     final isArabic = Localizations.localeOf(context).languageCode == 'ar';
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    final commitments = ref.watch(commitmentsProvider).value ?? [];
+    final commitments = ref.watch(commitmentsProvider).valueOrNull ?? [];
     final matchResult = CommitmentMatcherService.match(
       transaction: _tx,
       activeCommitments: commitments,

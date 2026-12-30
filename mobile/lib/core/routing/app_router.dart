@@ -1,3 +1,4 @@
+import '../../features/bank_parser/sms_inbox.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../../features/splash/presentation/splash_screen.dart';
@@ -56,7 +57,8 @@ class AppRoutes {
   static const String addCommitment = '/commitments/add';
 
   // Bank Message Parser Feature
-  static const String reviewDetectedTransaction = '/transactions/review-detected';
+  static const String reviewDetectedTransaction =
+      '/transactions/review-detected';
   static const String parserDebug = '/debug/parser';
 
   // Core Shell Routes
@@ -71,7 +73,8 @@ class AppRoutes {
 }
 
 final GlobalKey<NavigatorState> _rootNavigatorKey = GlobalKey<NavigatorState>();
-final GlobalKey<NavigatorState> _shellNavigatorKey = GlobalKey<NavigatorState>();
+final GlobalKey<NavigatorState> _shellNavigatorKey =
+    GlobalKey<NavigatorState>();
 
 final appRouter = GoRouter(
   navigatorKey: _rootNavigatorKey,
@@ -156,6 +159,11 @@ final appRouter = GoRouter(
       builder: (context, state) => const AddCommitmentScreen(),
     ),
 
+    GoRoute(
+      path: '/sms',
+      parentNavigatorKey: _rootNavigatorKey,
+      builder: (context, state) => const SmsInbox(),
+    ),
     // Bank Parser
     GoRoute(
       path: AppRoutes.reviewDetectedTransaction,
@@ -220,3 +228,12 @@ final appRouter = GoRouter(
     ),
   ],
 );
+
+bool reviewPending = false;
+void enterHome(BuildContext context) {
+  context.go(AppRoutes.home);
+  if (reviewPending) {
+    reviewPending = false;
+    appRouter.push("/sms");
+  }
+}

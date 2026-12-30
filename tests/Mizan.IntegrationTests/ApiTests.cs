@@ -1,0 +1,57 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Json;
+using System.Net.Sockets;
+using Mizan.Contracts.Auth;
+
+public class ApiTests
+{
+    [Fact]
+    public async Task SessionsAndReviewedMessages()
+    {
+        using var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start();
+        var port = ((IPEndPoint)socket.LocalEndpoint).Port;
+        socket.Stop();
+        var start = new ProcessStartInfo("dotnet", "Mizan.Api.dll") {
+            WorkingDirectory = AppContext.BaseDirectory,
+            CreateNoWindow = true, UseShellExecute = false
+        };
+        start.Environment["PORT"] = port.ToString();
+        start.Environment["ASPNETCORE_ENVIRONMENT"] = start.Environment["DOTNET_ENVIRONMENT"] = "Testing";
+        start.Environment["AI__Provider"] = "Local";
+        start.Environment["AUTO_MIGRATE"] = "false";
+        start.Environment["RUN_MIGRATIONS"] = "false";
+        using var server = Process.Start(start)!;
+        try
+        {
+            using var client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/api/") };
+            for (int attempt = 0; attempt < 50; attempt++)
+            {
+                try { await client.GetAsync("/health"); break; }
+                catch (HttpRequestException) when (!server.HasExited) { await Task.Delay(200); }
+            }
+            var reg = await client.PostAsJsonAsync("auth/register", new RegisterRequest("Test User", "test@example.org", "Example123!"));
+            var auth = (await reg.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<AuthResponse>())!;
+            Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync("auth/login", new LoginRequest(auth.Email,"wrong"))).StatusCode);
+            var ticket = new RefreshTokenRequest(auth.RefreshToken);
+            var refresh = await client.PostAsJsonAsync("auth/refresh", ticket);
+            var next = (await refresh.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<AuthResponse>())!;
+            Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync("auth/refresh", ticket)).StatusCode);
+            client.DefaultRequestHeaders.Authorization = new("Bearer", next.AccessToken);
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("messages/classify",new[]{"1234"})).StatusCode);
+            Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsJsonAsync("messages/classify",new[]{"purchase"})).StatusCode);
+            Assert.Empty((await client.GetFromJsonAsync<object[]>("transactions"))!);
+            var purchase = new { type = "PURCHASE", amount = 45, currency = "SAR", merchant = "Test", transactionDate = DateTime.UtcNow, source = "SMS", confidence = 1, messageHash = "test-message" };
+            for (var i=0; i<2; i++)
+                (await client.PostAsJsonAsync("transactions/detected", purchase)).EnsureSuccessStatusCode();
+            Assert.Single((await client.GetFromJsonAsync<object[]>("transactions"))!);
+            var bill = new { title="Bill", category="Utilities", amount=100, currency="SAR", frequency="OneTime", startDate=DateTime.UtcNow, dueDate=DateTime.UtcNow.AddDays(2), isRecurring=false, autoRenew=false, reference="sms:test-bill" };
+            for (var i=0; i<2; i++)
+                (await client.PostAsJsonAsync("commitments", bill)).EnsureSuccessStatusCode();
+            Assert.Single((await client.GetFromJsonAsync<object[]>("commitments"))!);
+            Assert.Single((await client.GetFromJsonAsync<object[]>("transactions"))!);
+        }
+        finally { if (!server.HasExited) { server.Kill(); await server.WaitForExitAsync(); } }
+    }
+}

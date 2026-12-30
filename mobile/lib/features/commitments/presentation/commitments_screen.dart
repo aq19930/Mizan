@@ -305,8 +305,10 @@ class _CommitmentsList extends ConsumerWidget {
                   const SizedBox(height: 4),
                   if (!c.isPaid)
                     InkWell(
-                      onTap: () {
-                        ref.read(commitmentsProvider.notifier).markPaid(c.id);
+                      onTap: () async {
+                        try{await ref.read(commitmentsProvider.notifier).markPaid(c.id);}
+                        catch(_){if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تعذر حفظ السداد')));return;}
+                        if(!context.mounted)return;
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(isArabic ? 'تم تحديث حالة الالتزام إلى مسدد' : 'Marked as paid'),

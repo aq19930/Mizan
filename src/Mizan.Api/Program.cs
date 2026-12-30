@@ -24,6 +24,7 @@ using Mizan.Infrastructure.Persistence;
 using Mizan.Infrastructure.Services;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSingleton<AuthTickets>();
 
 // Dynamic Port binding for Cloud Run (8080) and Render (10000)
 var portStr = Environment.GetEnvironmentVariable("PORT") ?? "8080";
@@ -33,7 +34,8 @@ if (!int.TryParse(portStr, out var port))
 }
 builder.WebHost.ConfigureKestrel(options =>
 {
-    options.ListenAnyIP(port);
+    if (builder.Environment.IsEnvironment("Testing")) options.ListenLocalhost(port);
+    else options.ListenAnyIP(port);
 });
 builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 
@@ -86,7 +88,7 @@ builder.Services.AddSingleton<IPasswordHasher, PasswordHasher>();
 builder.Services.AddSingleton<IJwtTokenService, JwtTokenService>();
 
 // Database Context with Connection Resiliency and Dual Provider Support (PostgreSQL / Supabase or SQL Server)
-var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+var connectionString = builder.Environment.IsEnvironment("Testing") ? null : builder.Configuration.GetConnectionString("DefaultConnection");
 if (!string.IsNullOrEmpty(connectionString))
 {
     var isPostgres = connectionString.Contains("Host=", StringComparison.OrdinalIgnoreCase) ||
@@ -134,19 +136,29 @@ else
 
 // Authentication & JWT
 var jwtKey = builder.Configuration["Jwt:Key"];
-if (string.IsNullOrWhiteSpace(jwtKey))
+if (string.IsNullOrWhiteSpace(jwtKey) || jwtKey.Length < 32 || jwtKey.Contains("DevelopmentPhaseOnly") || jwtKey.StartsWith("MizanSecret"))
 {
-    jwtKey = "MizanSecretSuperKeyForJwtSigning_2026_SaudiArabia_SecureToken12345!";
+    if (builder.Environment.IsProduction()) throw new InvalidOperationException("Set Jwt__Key to a private random key of at least 32 bytes.");
+    builder.Configuration["Jwt:Key"] = jwtKey = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(48));
 }
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
     {
+        options.Events = new JwtBearerEvents {
+            OnTokenValidated = async ctx => {
+                var db = ctx.HttpContext.RequestServices.GetRequiredService<MizanDbContext>();
+                if (!Guid.TryParse(ctx.Principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var id)
+                    || await db.Users.FindAsync(id) is not User user
+                    || ctx.Principal?.FindFirst("version")?.Value != JwtTokenService.Version(user, jwtKey))
+                    ctx.Fail("Session expired");
+            }
+        };
         options.TokenValidationParameters = new TokenValidationParameters
         {
             ValidateIssuerSigningKey = true,
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
-            ValidateIssuer = false,
-            ValidateAudience = false,
+            ValidateIssuer = true, ValidIssuer = builder.Configuration["Jwt:Issuer"] ?? "MizanApi",
+            ValidateAudience = true, ValidAudience = builder.Configuration["Jwt:Audience"] ?? "MizanMobile",
             ClockSkew = TimeSpan.Zero
         };
     });
@@ -352,7 +364,7 @@ app.MapPost("/api/auth/register", async (
     RegisterRequest req,
     MizanDbContext db,
     IPasswordHasher hasher,
-    IJwtTokenService jwt) =>
+    IJwtTokenService jwt, AuthTickets tickets) =>
 {
     if (string.IsNullOrWhiteSpace(req.FullName) || req.FullName.Trim().Length < 2)
         return Results.BadRequest(new { error = "Full name must be at least 2 characters." });
@@ -391,15 +403,16 @@ app.MapPost("/api/auth/register", async (
 
     var token = jwt.GenerateAccessToken(user);
     var refreshToken = jwt.GenerateRefreshToken();
+    tickets.Issue("session", refreshToken, user, TimeSpan.FromDays(30));
 
-    return Results.Ok(new AuthResponse(token, refreshToken, 604800, user.Id, user.Email, user.FullName));
+    return Results.Ok(new AuthResponse(token, refreshToken, 900, user.Id, user.Email, user.FullName));
 }).RequireRateLimiting("auth-policy");
 
 app.MapPost("/api/auth/login", async (
     LoginRequest req,
     MizanDbContext db,
     IPasswordHasher hasher,
-    IJwtTokenService jwt) =>
+    IJwtTokenService jwt, AuthTickets tickets) =>
 {
     var user = await db.Users.FirstOrDefaultAsync(u => u.Email.ToLower() == req.Email.ToLower());
     if (user == null || !hasher.VerifyPassword(req.Password, user.PasswordHash))
@@ -410,22 +423,64 @@ app.MapPost("/api/auth/login", async (
 
     var token = jwt.GenerateAccessToken(user);
     var refreshToken = jwt.GenerateRefreshToken();
+    tickets.Issue("session", refreshToken, user, TimeSpan.FromDays(30));
 
-    return Results.Ok(new AuthResponse(token, refreshToken, 604800, user.Id, user.Email, user.FullName));
+    return Results.Ok(new AuthResponse(token, refreshToken, 900, user.Id, user.Email, user.FullName));
 }).RequireRateLimiting("auth-policy");
 
-app.MapPost("/api/auth/refresh", (RefreshTokenRequest req, IJwtTokenService jwt) =>
+app.MapPost("/api/auth/refresh", async (RefreshTokenRequest req, AuthTickets tickets, MizanDbContext db, IJwtTokenService jwt) =>
 {
-    var refreshToken = jwt.GenerateRefreshToken();
-    return Results.Ok(new { refreshToken, expiresIn = 604800 });
+    if (tickets.Redeem("session", req.RefreshToken) is not { } t ||
+        await db.Users.FindAsync(t.Owner) is not User user || AuthTickets.Digest(user.PasswordHash) != t.Version)
+        return Results.Unauthorized();
+    var next = jwt.GenerateRefreshToken();
+    tickets.Issue("session", next, user, TimeSpan.FromDays(30));
+    return Results.Ok(new AuthResponse(jwt.GenerateAccessToken(user), next, 900, user.Id, user.Email, user.FullName));
 }).RequireRateLimiting("auth-policy");
 
-app.MapPost("/api/auth/forgot-password", (ForgotPasswordRequest req) =>
+app.MapPost("/api/auth/logout", (RefreshTokenRequest req, AuthTickets tickets) =>
 {
-    return Results.Ok(new
+    tickets.Redeem("session", req.RefreshToken);
+    return Results.NoContent();
+}).RequireRateLimiting("auth-policy");
+
+app.MapPost("/api/auth/forgot-password", async (ForgotPasswordRequest req, MizanDbContext db, AuthTickets tickets, IConfiguration config) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Email)) return Results.BadRequest();
+    if (string.IsNullOrWhiteSpace(config["Smtp:Host"]) || string.IsNullOrWhiteSpace(config["Smtp:From"]))
+        return Results.StatusCode(503);
+    var user = await db.Users.SingleOrDefaultAsync(u => u.Email == req.Email.Trim().ToLower());
+    if (user == null) return Results.Accepted();
+    var code = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(12));
+    try
     {
-        message = "If an account with that email exists, password reset instructions have been sent."
-    });
+        using var smtp = new System.Net.Mail.SmtpClient(config["Smtp:Host"], config.GetValue("Smtp:Port", 587))
+        {
+            EnableSsl = true, Credentials = new System.Net.NetworkCredential(config["Smtp:User"], config["Smtp:Password"])
+        };
+        await smtp.SendMailAsync(config["Smtp:From"]!, user.Email, "Mizan | ميزان", $"رمز إعادة تعيين كلمة المرور صالح لمدة 15 دقيقة\n{code}");
+        tickets.Issue("reset", code, user, TimeSpan.FromMinutes(15));
+        return Results.Accepted();
+    }
+    catch (System.Net.Mail.SmtpException) { return Results.StatusCode(503); }
+}).RequireRateLimiting("auth-policy");
+
+app.MapPost("/api/auth/reset-password", async (ResetPasswordRequest req, AuthTickets tickets, MizanDbContext db, IPasswordHasher hasher) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Password) || req.Password.Length < 8 ||
+        tickets.Redeem("reset", req.Code?.Trim().ToUpperInvariant()) is not { } t ||
+        await db.Users.FindAsync(t.Owner) is not User user || AuthTickets.Digest(user.PasswordHash) != t.Version)
+        return Results.BadRequest();
+    var hash = hasher.HashPassword(req.Password);
+    if (!db.Database.IsRelational())
+    {
+        user.PasswordHash = hash;
+        await db.SaveChangesAsync();
+        return Results.NoContent();
+    }
+    var changed = await db.Users.Where(u => u.Id == user.Id && u.PasswordHash == user.PasswordHash)
+        .ExecuteUpdateAsync(x => x.SetProperty(u => u.PasswordHash, hash));
+    return changed == 1 ? Results.NoContent() : Results.BadRequest();
 }).RequireRateLimiting("auth-policy");
 
 // -----------------------------------------------------------------------------
@@ -701,6 +756,17 @@ app.MapPost("/api/transactions", async (
         transaction.CreatedAt
     ));
 }).RequireAuthorization();
+
+app.MapPost("/api/messages/classify", async (string[] cues, ClaimsPrincipal principal, MizanDbContext db, IAIProvider ai) =>
+{
+    var id = GetUserId(principal);
+    if (!await db.Users.AnyAsync(u => u.Id == id && u.AiAnalysisEnabled)) return Results.Forbid();
+    if (!MessageClassifier.Valid(cues)) return Results.BadRequest();
+    if (ai.ProviderName != "Gemini") return Results.NoContent();
+    var kind = await MessageClassifier.Classify(ai, cues);
+    if (kind == null) return Results.NoContent();
+    return Results.Ok(new { kind });
+}).RequireAuthorization().RequireRateLimiting("ai-policy");
 
 app.MapPost("/api/transactions/detected", async (
     CreateDetectedTransactionRequest req,
@@ -1359,6 +1425,9 @@ app.MapPost("/api/commitments", async (CreateCommitmentRequest req, ClaimsPrinci
     var userId = GetUserId(principal);
     if (userId == null) return Results.Unauthorized();
 
+    if (req.Reference?.StartsWith("sms:") == true &&
+        await db.FinancialCommitments.AnyAsync(c => c.UserId == userId.Value && c.Reference == req.Reference))
+        return Results.Ok();
     var category = ParseCommitmentCategory(req.Category);
     var frequency = ParseCommitmentFrequency(req.Frequency);
     var priority = ParseCommitmentPriority(req.Priority);

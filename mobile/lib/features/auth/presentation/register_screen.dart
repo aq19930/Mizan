@@ -55,6 +55,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
 
     if (success && mounted) {
       context.go(AppRoutes.accountSuccess);
+    } else if(mounted){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تعذر إنشاء الحساب، تحقق من البريد والاتصال')));
     }
   }
 
