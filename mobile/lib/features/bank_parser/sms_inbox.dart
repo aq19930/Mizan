@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/network/dio_client.dart';
 import '../../core/notifications/notification_service.dart';
+import '../auth/presentation/auth_state_provider.dart';
 import '../home/presentation/dashboard_provider.dart';
 import '../commitments/presentation/commitments_provider.dart';
 import '../transactions/presentation/transactions_provider.dart';
@@ -42,25 +43,50 @@ class _Inbox extends ConsumerState<SmsInbox> {
 
   Future<void> load() async {
     final store = ref.read(secureStorageProvider);
+    final authState = ref.read(authStateProvider);
     final all = await store.readAll();
-    owner = all['owner'];
+    final storedOwner = all['owner']?.trim();
+    final activeAuthOwner = authState.isAuthenticated ? authState.user?.id.trim() : null;
+
+    // Require a valid non-empty owner; if an authenticated session is active,
+    // storedOwner must strictly match the authenticated user ID.
+    final resolvedOwner = (storedOwner != null &&
+            storedOwner.isNotEmpty &&
+            (activeAuthOwner == null ||
+                activeAuthOwner.isEmpty ||
+                activeAuthOwner == storedOwner))
+        ? storedOwner
+        : null;
+
+    owner = resolvedOwner;
+    if (resolvedOwner == null) {
+      if (!mounted) return;
+      setState(() {
+        enabled = false;
+        queue = {};
+      });
+      return;
+    }
+
     final on =
         android &&
-        owner != null &&
-        all['smsOwner'] == owner &&
+        all['smsOwner'] == resolvedOwner &&
         await smsChannel.invokeMethod<bool>('allowed') == true;
+    final prefix = 'review.$resolvedOwner.';
     if (!mounted) return;
     setState(() {
       enabled = on;
       queue = {
         for (final e in all.entries)
-          if (e.key.startsWith('review.$owner.') && e.value != 'done')
+          if (e.key.startsWith(prefix) && e.value != 'done')
             e.key: jsonDecode(e.value),
       };
     });
   }
 
   Future<void> toggle(bool value) async {
+    final currentOwner = owner;
+    if (currentOwner == null || currentOwner.isEmpty) return;
     final store = ref.read(secureStorageProvider);
     if (value) {
       if (!await NotificationService().requestPermissions() ||
@@ -68,7 +94,7 @@ class _Inbox extends ConsumerState<SmsInbox> {
         hint('فعّل أذونات الرسائل والإشعارات من إعدادات الجهاز');
         return;
       }
-      await store.write(key: 'smsOwner', value: owner);
+      await store.write(key: 'smsOwner', value: currentOwner);
     } else {
       await store.delete(key: 'smsOwner');
     }
@@ -76,6 +102,11 @@ class _Inbox extends ConsumerState<SmsInbox> {
   }
 
   Future<void> manual() async {
+    final currentOwner = owner;
+    if (currentOwner == null || currentOwner.isEmpty) {
+      hint('يرجى تسجيل الدخول أولاً');
+      return;
+    }
     final item = extractSms(input.text.trim(), '', 0);
     if (item == null) {
       hint(
@@ -86,13 +117,22 @@ class _Inbox extends ConsumerState<SmsInbox> {
     setState(() => busy = true);
     try {
       final store = ref.read(secureStorageProvider);
-      final key = "review.$owner.${item['hash']}";
+      final liveOwner = await store.read(key: 'owner');
+      if (liveOwner != currentOwner) {
+        await load();
+        return;
+      }
+      final key = "review.$currentOwner.${item['hash']}";
       if (await store.containsKey(key: key)) {
         hint('سبق تحليل هذه الرسالة');
         return;
       }
       item['time'] = DateTime.now().millisecondsSinceEpoch;
       await classify(item, ref.read(dioProvider));
+      if (await store.read(key: 'owner') != currentOwner) {
+        await load();
+        return;
+      }
       await store.write(key: key, value: jsonEncode(item));
       if (mounted) {
         input.clear();
@@ -104,7 +144,19 @@ class _Inbox extends ConsumerState<SmsInbox> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    ref.listen<AuthState>(authStateProvider, (previous, next) {
+      if (previous?.user?.id != next.user?.id ||
+          previous?.isAuthenticated != next.isAuthenticated) {
+        setState(() {
+          enabled = false;
+          queue = {};
+          owner = null;
+        });
+        load();
+      }
+    });
+    return Scaffold(
     appBar: AppBar(title: const Text('مراجعة الرسائل والفواتير')),
     body: RefreshIndicator(
       onRefresh: load,
@@ -154,6 +206,7 @@ class _Inbox extends ConsumerState<SmsInbox> {
       ),
     ),
   );
+  }
 }
 
 class _Review extends ConsumerStatefulWidget {

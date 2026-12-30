@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mobile/l10n/app_localizations.dart';
+import '../../../core/config/build_flags.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/notifications/notification_provider.dart';
 import '../../../core/routing/app_router.dart';
@@ -23,6 +24,7 @@ class MoreScreen extends ConsumerWidget {
     final user = ref.watch(authStateProvider).user;
     final activePalette = ref.watch(themePaletteProvider);
     final notifState = ref.watch(notificationSettingsProvider);
+    final showDebugTools = ref.watch(debugToolsEnabledProvider);
 
     void confirmLogout() {
       showDialog(
@@ -123,13 +125,15 @@ class MoreScreen extends ConsumerWidget {
                     ),
                     const Divider(height: 1),
                     _SettingsItem(icon:Icons.mark_email_unread_outlined,title:isArabic?'تحليل الرسائل والفواتير':'SMS and bills',trailing:const Icon(Icons.chevron_right),onTap:()=>context.push('/sms')),
-                    const Divider(height:1),
-                    _SettingsItem(
-                      icon: Icons.phonelink_lock,
-                      title: l10n.bankParserPlayground,
-                      trailing: const Icon(Icons.arrow_forward_ios, size: 14, color: Colors.grey),
-                      onTap: () => context.push(AppRoutes.parserDebug),
-                    ),
+                    if (showDebugTools) ...[
+                      const Divider(height: 1),
+                      _SettingsItem(
+                        icon: Icons.phonelink_lock,
+                        title: l10n.bankParserPlayground,
+                        trailing: const Icon(Icons.arrow_forward_ios, size: 14, color: Colors.grey),
+                        onTap: () => context.push(AppRoutes.parserDebug),
+                      ),
+                    ],
                     const Divider(height: 1),
                     _SettingsItem(
                       icon: Icons.map_outlined,

@@ -1,6 +1,7 @@
-import '../../features/bank_parser/sms_inbox.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import '../../features/bank_parser/sms_inbox.dart';
 import '../../features/splash/presentation/splash_screen.dart';
 import '../../features/onboarding/presentation/language_selection_screen.dart';
 import '../../features/onboarding/presentation/onboarding_screen.dart';
@@ -72,14 +73,27 @@ class AppRoutes {
   static const String aiChat = '/ai-chat';
 }
 
-final GlobalKey<NavigatorState> _rootNavigatorKey = GlobalKey<NavigatorState>();
-final GlobalKey<NavigatorState> _shellNavigatorKey =
-    GlobalKey<NavigatorState>();
+final appRouter = buildAppRouter();
 
-final appRouter = GoRouter(
-  navigatorKey: _rootNavigatorKey,
-  initialLocation: AppRoutes.splash,
-  routes: [
+GoRouter buildAppRouter({
+  bool isReleaseMode = kReleaseMode,
+  String initialLocation = AppRoutes.splash,
+}) {
+  final rootNavigatorKey = GlobalKey<NavigatorState>();
+  final shellNavigatorKey = GlobalKey<NavigatorState>();
+
+  return GoRouter(
+    navigatorKey: rootNavigatorKey,
+    initialLocation: initialLocation,
+    redirect: (context, state) {
+      if (isReleaseMode &&
+          (state.matchedLocation == AppRoutes.parserDebug ||
+              state.uri.path.startsWith('/debug'))) {
+        return AppRoutes.home;
+      }
+      return null;
+    },
+    routes: [
     GoRoute(
       path: AppRoutes.splash,
       builder: (context, state) => const SplashScreen(),
@@ -150,44 +164,45 @@ final appRouter = GoRouter(
     // Commitments
     GoRoute(
       path: AppRoutes.commitments,
-      parentNavigatorKey: _rootNavigatorKey,
+      parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => const CommitmentsScreen(),
     ),
     GoRoute(
       path: AppRoutes.addCommitment,
-      parentNavigatorKey: _rootNavigatorKey,
+      parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => const AddCommitmentScreen(),
     ),
 
     GoRoute(
       path: '/sms',
-      parentNavigatorKey: _rootNavigatorKey,
+      parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => const SmsInbox(),
     ),
     // Bank Parser
     GoRoute(
       path: AppRoutes.reviewDetectedTransaction,
-      parentNavigatorKey: _rootNavigatorKey,
+      parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) {
         final tx = state.extra as ParsedBankTransactionDto?;
         return ReviewDetectedTransactionScreen(transaction: tx);
       },
     ),
-    GoRoute(
-      path: AppRoutes.parserDebug,
-      parentNavigatorKey: _rootNavigatorKey,
-      builder: (context, state) => const ParserDebugScreen(),
-    ),
+    if (!isReleaseMode)
+      GoRoute(
+        path: AppRoutes.parserDebug,
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) => const ParserDebugScreen(),
+      ),
 
     // Standalone Full-screen routes
     GoRoute(
       path: AppRoutes.addTransaction,
-      parentNavigatorKey: _rootNavigatorKey,
+      parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => const AddTransactionScreen(),
     ),
     GoRoute(
       path: AppRoutes.transactionDetails,
-      parentNavigatorKey: _rootNavigatorKey,
+      parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) {
         final id = state.pathParameters['id'] ?? '';
         return TransactionDetailsScreen(transactionId: id);
@@ -195,13 +210,13 @@ final appRouter = GoRouter(
     ),
     GoRoute(
       path: AppRoutes.aiChat,
-      parentNavigatorKey: _rootNavigatorKey,
+      parentNavigatorKey: rootNavigatorKey,
       builder: (context, state) => const MizanAiChatScreen(),
     ),
 
     // Main App Shell with Bottom Navigation
     ShellRoute(
-      navigatorKey: _shellNavigatorKey,
+      navigatorKey: shellNavigatorKey,
       builder: (context, state, child) => AppShell(child: child),
       routes: [
         GoRoute(
@@ -227,9 +242,15 @@ final appRouter = GoRouter(
       ],
     ),
   ],
-);
+  );
+}
 
 bool reviewPending = false;
+
+void resetPendingReviewNavigation() {
+  reviewPending = false;
+}
+
 void enterHome(BuildContext context) {
   context.go(AppRoutes.home);
   if (reviewPending) {

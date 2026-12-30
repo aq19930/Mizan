@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/network/dio_client.dart';
+import '../../../core/routing/app_router.dart';
 import 'models/user_model.dart';
 
 final authRepositoryProvider = Provider<AuthRepository>((ref) {
@@ -58,9 +59,14 @@ class AuthRepository {
     if (user.id.isEmpty || access.isEmpty || refresh.isEmpty) {
       throw const FormatException();
     }
+    final previousOwner = await _storage.read(key: 'owner');
+    if (previousOwner != null && previousOwner != user.id) {
+      resetPendingReviewNavigation();
+    }
     if (await _storage.read(key: 'smsOwner') != user.id) {
       await _storage.delete(key: 'smsOwner');
     }
+    await _purgeUnscopedReviewEntries();
     await _storage.write(key: 'owner', value: user.id);
     await _storage.write(
       key: AppConstants.storageKeyRefreshToken,
@@ -77,11 +83,18 @@ class AuthRepository {
     final token = await _storage.read(key: AppConstants.storageKeyAccessToken);
     if (token == null || token.split('.').length != 3) return null;
     final user = UserModel.fromJson((await _dio.get('/profile')).data);
+    final previousOwner = await _storage.read(key: 'owner');
+    if (previousOwner != null && previousOwner != user.id) {
+      resetPendingReviewNavigation();
+      await _storage.delete(key: 'smsOwner');
+    }
+    await _purgeUnscopedReviewEntries();
     await _storage.write(key: 'owner', value: user.id);
     return user;
   }
 
   Future<void> logout() async {
+    resetPendingReviewNavigation();
     final token = await _storage.read(key: AppConstants.storageKeyRefreshToken);
     for (final key in [
       'smsOwner',
@@ -91,12 +104,24 @@ class AuthRepository {
     ]) {
       await _storage.delete(key: key);
     }
+    await _purgeUnscopedReviewEntries();
     if (token != null) {
       try {
         await _dio
             .post('/auth/logout', data: {'refreshToken': token})
             .timeout(const Duration(seconds: 3));
       } catch (_) {}
+    }
+  }
+
+  /// Removes any malformed un-namespaced SMS review entries (`review..*` or
+  /// `review.null.*`) so they can never leak into a subsequent user's session.
+  Future<void> _purgeUnscopedReviewEntries() async {
+    final all = await _storage.readAll();
+    for (final key in all.keys) {
+      if (key.startsWith('review..') || key.startsWith('review.null.')) {
+        await _storage.delete(key: key);
+      }
     }
   }
 }
