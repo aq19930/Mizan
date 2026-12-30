@@ -1,14 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:mobile/l10n/app_localizations.dart';
+import '../../../core/money/sar_money.dart';
 import '../../../core/network/dio_client.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/widgets/mizan_app_bar.dart';
 import '../../../shared/widgets/mizan_button.dart';
 import '../../../shared/widgets/mizan_card.dart';
+import '../../budgets/presentation/budget_provider.dart';
 import '../../commitments/presentation/commitments_provider.dart';
 import '../../home/presentation/dashboard_provider.dart';
+import '../../transactions/data/models/transaction_model.dart';
+import '../../transactions/presentation/transactions_provider.dart';
 import '../data/models/field_confidence.dart';
 import '../data/models/parsed_bank_transaction.dart';
 import '../data/models/transaction_direction.dart';
@@ -28,14 +31,101 @@ class ReviewDetectedTransactionScreen extends ConsumerStatefulWidget {
 
 class _ReviewDetectedTransactionScreenState extends ConsumerState<ReviewDetectedTransactionScreen> {
   late ParsedBankTransactionDto _tx;
+  late final TextEditingController _amountController;
+  late final TextEditingController _feeController;
+  late final TextEditingController _merchantController;
+  late String _selectedType;
   bool _isRawExpanded = false;
   bool _linkWithCommitment = true;
   bool _isSaving = false;
+  String? _errorMessage;
+
+  static const List<String> _editableTypes = <String>[
+    'PURCHASE',
+    'POS_PURCHASE',
+    'ONLINE_PURCHASE',
+    'BILL_PAYMENT',
+    'LOCAL_TRANSFER',
+    'TRANSFER_OUT',
+    'TRANSFER_IN',
+    'SALARY',
+    'DEPOSIT',
+    'REFUND',
+    'ATM_WITHDRAWAL',
+    'TRAFFIC_FINE',
+    'GOVERNMENT_PAYMENT',
+    'SUBSCRIPTION',
+    'FEE',
+  ];
 
   @override
   void initState() {
     super.initState();
     _tx = widget.transaction ?? _sampleDetectedTx;
+    _selectedType = _editableTypes.contains(_tx.transactionType)
+        ? _tx.transactionType
+        : 'PURCHASE';
+    _amountController = TextEditingController(
+      text: SarMoney.formatMinor(SarMoney.parseMinorOrZero(_tx.amount)),
+    );
+    _feeController = TextEditingController(
+      text: SarMoney.formatMinor(SarMoney.parseMinorOrZero(_tx.fee)),
+    );
+    _merchantController = TextEditingController(text: _tx.merchant);
+  }
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    _feeController.dispose();
+    _merchantController.dispose();
+    super.dispose();
+  }
+
+  ParsedBankTransactionDto _buildReviewedDto(int amountMinor, int feeMinor, String merchant) {
+    final dir = TransactionModel.directionForTypeName(_selectedType);
+    final totalDebitMinor = dir == TransactionDirection.outDir
+        ? SarMoney.add(amountMinor, feeMinor)
+        : 0;
+    final totalCreditMinor = dir == TransactionDirection.inDir ? amountMinor : 0;
+
+    return ParsedBankTransactionDto(
+      schemaVersion: _tx.schemaVersion,
+      source: _tx.source,
+      bank: _tx.bank,
+      transactionType: _selectedType,
+      direction: dir,
+      amount: SarMoney.toApiJsonNumber(amountMinor),
+      fee: SarMoney.toApiJsonNumber(feeMinor),
+      tax: _tx.tax,
+      cashback: _tx.cashback,
+      totalDebit: SarMoney.toApiJsonNumber(totalDebitMinor),
+      totalCredit: SarMoney.toApiJsonNumber(totalCreditMinor),
+      currency: _tx.currency,
+      merchant: merchant,
+      normalizedMerchant: merchant.trim().toUpperCase(),
+      cardLast4: _tx.cardLast4,
+      sourceAccount: _tx.sourceAccount,
+      destinationAccount: _tx.destinationAccount,
+      destinationBank: _tx.destinationBank,
+      recipientName: _tx.recipientName,
+      billerCode: _tx.billerCode,
+      biller: _tx.biller,
+      service: _tx.service,
+      billNumber: _tx.billNumber,
+      paymentMethod: _tx.paymentMethod,
+      salaryCandidate: _tx.salaryCandidate,
+      location: _tx.location,
+      transactionDate: _tx.transactionDate,
+      reportedBalance: _tx.reportedBalance,
+      referenceNumber: _tx.referenceNumber,
+      category: _tx.category,
+      subcategory: _tx.subcategory,
+      confidence: _tx.confidence,
+      // Always preserve the original messageHash for server-side idempotency across retries.
+      messageHash: _tx.messageHash,
+      rawMessagePreserved: _tx.rawMessagePreserved,
+    );
   }
 
   static final ParsedBankTransactionDto _sampleDetectedTx = ParsedBankTransactionDto(
@@ -62,14 +152,52 @@ class _ReviewDetectedTransactionScreenState extends ConsumerState<ReviewDetected
   );
 
   Future<void> _confirmAndSave(CommitmentMatchResult matchResult) async {
-    setState(() => _isSaving = true);
+    if (_isSaving) return;
     final isArabic = Localizations.localeOf(context).languageCode == 'ar';
+
+    final amountMinor = SarMoney.tryParseStrictInputMinor(_amountController.text);
+    if (amountMinor == null || amountMinor <= 0 || amountMinor > 99999999999) {
+      setState(() {
+        _errorMessage = isArabic
+            ? 'أدخل مبلغاً صحيحاً أكبر من صفر قبل التأكيد.'
+            : 'Enter a valid amount greater than zero before confirming.';
+      });
+      return;
+    }
+
+    final feeRaw = _feeController.text.trim();
+    final feeMinor = feeRaw.isEmpty ? 0 : SarMoney.tryParseStrictInputMinor(feeRaw);
+    if (feeMinor == null || feeMinor < 0 || feeMinor > 99999999999) {
+      setState(() {
+        _errorMessage = isArabic
+            ? 'الرسوم يجب أن تكون صفراً أو أكبر (بحد أقصى خانتين عشريتين).'
+            : 'Fee must be zero or positive (up to 2 decimal places).';
+      });
+      return;
+    }
+
+    final merchant = _merchantController.text.trim();
+    if (merchant.isEmpty) {
+      setState(() {
+        _errorMessage = isArabic
+            ? 'يرجى إدخال اسم الجهة أو التاجر قبل التأكيد.'
+            : 'Please enter a merchant name before confirming.';
+      });
+      return;
+    }
+
+    final reviewedTx = _buildReviewedDto(amountMinor, feeMinor, merchant);
+    setState(() {
+      _tx = reviewedTx;
+      _isSaving = true;
+      _errorMessage = null;
+    });
 
     try {
       final dio = ref.read(dioProvider);
 
-      // 1. Post to backend detected transaction endpoint (without raw message body)
-      await dio.post('/transactions/detected', data: _tx.toJson(includeLocalRaw: false));
+      // 1. Post to backend detected transaction endpoint (strictly without raw message body)
+      await dio.post('/transactions/detected', data: reviewedTx.toJson(includeLocalRaw: false));
 
       // 2. If matched with commitment and user confirmed, mark commitment paid
       if (_linkWithCommitment && matchResult.hasMatch && matchResult.matchedCommitment != null) {
@@ -77,15 +205,19 @@ class _ReviewDetectedTransactionScreenState extends ConsumerState<ReviewDetected
         await ref.read(commitmentsProvider.notifier).markPaid(
               commitmentId,
               occurrenceId: matchResult.suggestedOccurrence?.id,
-              actualAmount: _tx.amount,
+              actualAmount: reviewedTx.amount,
             );
       }
 
-      // 3. Invalidate dashboard
+      // 3. Invalidate financial providers so wallets, transactions & dashboard stay synchronized
+      ref.invalidate(walletsProvider);
+      ref.invalidate(transactionsProvider);
       ref.invalidate(dashboardProvider);
+      ref.invalidate(budgetsProvider);
+      ref.invalidate(commitmentsProvider);
 
       if (mounted) {
-        final successMsg = _tx.isIncome
+        final successMsg = reviewedTx.isIncome
             ? (isArabic ? 'تمت إضافة المبلغ إلى رصيد حسابك بنجاح (+)' : 'Added to account balance successfully (+)')
             : (_linkWithCommitment && matchResult.hasMatch
                 ? (isArabic ? 'تم حفظ العملية وتحديث حالة الالتزام إلى مسدد!' : 'Saved transaction and marked commitment as paid!')
@@ -97,10 +229,16 @@ class _ReviewDetectedTransactionScreenState extends ConsumerState<ReviewDetected
             backgroundColor: AppColors.primaryDeepGreen,
           ),
         );
-        context.pop();
+        Navigator.of(context).maybePop(true);
       }
     } catch (_) {
-      if(mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(isArabic?'تعذر تأكيد الحفظ، حاول مجدداً':'Could not confirm save. Retry.')));
+      if (mounted) {
+        final msg = isArabic
+            ? 'تعذر تأكيد الحفظ عبر الخادم. تم حفظ تعديلاتك للمحاولة مجدداً بنفس البصمة.'
+            : 'Could not confirm save with the server. Your edits and message hash are preserved for retry.';
+        setState(() => _errorMessage = msg);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      }
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
@@ -610,6 +748,113 @@ class _ReviewDetectedTransactionScreenState extends ConsumerState<ReviewDetected
                 const SizedBox(height: 24),
               ],
 
+              // Editable Review Fields Card (Review & Correct Before Explicit Approval)
+              MizanCard(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isArabic ? 'مراجعة وتصحيح الحقول قبل الحفظ' : 'Review & Edit Before Approval',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    ),
+                    if (_errorMessage != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        _errorMessage!,
+                        style: const TextStyle(
+                          color: AppColors.dangerRed,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: _selectedType,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: isArabic ? 'نوع العملية والاتجاه' : 'Type & Direction',
+                        border: const OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: _editableTypes
+                          .map(
+                            (t) => DropdownMenuItem<String>(
+                              value: t,
+                              child: Text(_getLocalizedTransactionType(t, isArabic)),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: _isSaving
+                          ? null
+                          : (val) {
+                              if (val != null) {
+                                setState(() {
+                                  _selectedType = val;
+                                  final amountMinor = SarMoney.tryParseStrictInputMinor(_amountController.text) ??
+                                      SarMoney.parseMinorOrZero(_tx.amount);
+                                  final feeMinor = SarMoney.tryParseStrictInputMinor(_feeController.text.isEmpty ? '0' : _feeController.text) ??
+                                      SarMoney.parseMinorOrZero(_tx.fee);
+                                  _tx = _buildReviewedDto(
+                                    amountMinor,
+                                    feeMinor,
+                                    _merchantController.text.trim().isEmpty
+                                        ? _tx.merchant
+                                        : _merchantController.text.trim(),
+                                  );
+                                });
+                              }
+                            },
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _amountController,
+                            enabled: !_isSaving,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: InputDecoration(
+                              labelText: isArabic ? 'المبلغ (${_tx.currency})' : 'Amount (${_tx.currency})',
+                              border: const OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            onChanged: (_) => setState(() {}),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: TextField(
+                            controller: _feeController,
+                            enabled: !_isSaving,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: InputDecoration(
+                              labelText: isArabic ? 'الرسوم (${_tx.currency})' : 'Fee (${_tx.currency})',
+                              border: const OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            onChanged: (_) => setState(() {}),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _merchantController,
+                      enabled: !_isSaving,
+                      decoration: InputDecoration(
+                        labelText: isArabic ? 'التاجر / الجهة' : 'Merchant',
+                        border: const OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+
               // Action Buttons
               SizedBox(
                 width: double.infinity,
@@ -617,7 +862,7 @@ class _ReviewDetectedTransactionScreenState extends ConsumerState<ReviewDetected
                 child: MizanButton(
                   text: isArabic ? 'تأكيد وحفظ العملية' : 'Confirm & Save Transaction',
                   isLoading: _isSaving,
-                  onPressed: () => _confirmAndSave(matchResult),
+                  onPressed: _isSaving ? null : () => _confirmAndSave(matchResult),
                 ),
               ),
               const SizedBox(height: 10),
@@ -627,7 +872,7 @@ class _ReviewDetectedTransactionScreenState extends ConsumerState<ReviewDetected
                 child: MizanButton(
                   text: l10n.dismiss,
                   isOutlined: true,
-                  onPressed: () => context.pop(),
+                  onPressed: _isSaving ? null : () => Navigator.of(context).maybePop(false),
                 ),
               ),
               const SizedBox(height: 20),

@@ -47,6 +47,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     resetPendingReviewNavigation();
     final providersToReset = <ProviderOrFamily>[
       dashboardProvider,
+      walletsProvider,
       transactionsProvider,
       budgetsProvider,
       commitmentsProvider,
