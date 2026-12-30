@@ -1,4 +1,6 @@
-﻿import 'field_confidence.dart';
+﻿import 'package:mobile/core/money/sar_money.dart';
+import 'package:mobile/features/transactions/data/models/transaction_model.dart';
+import 'field_confidence.dart';
 import 'location_metadata.dart';
 import 'transaction_direction.dart';
 
@@ -73,36 +75,28 @@ class ParsedBankTransactionDto {
     required this.confidence,
     required this.messageHash,
     this.rawMessagePreserved,
-  })  : direction = direction ??
-            (transactionType == 'SALARY' ||
-                    transactionType == 'TRANSFER_IN' ||
-                    transactionType == 'DEPOSIT' ||
-                    transactionType == 'REFUND'
-                ? TransactionDirection.inDir
-                : TransactionDirection.outDir),
+  })  : direction = direction ?? TransactionModel.directionForTypeName(transactionType),
         totalDebit = totalDebit ??
-            (direction == TransactionDirection.inDir
-                ? 0.0
-                : (transactionType == 'SALARY' ||
-                        transactionType == 'TRANSFER_IN' ||
-                        transactionType == 'DEPOSIT' ||
-                        transactionType == 'REFUND'
-                    ? 0.0
-                    : amount + fee)),
+            ((direction ?? TransactionModel.directionForTypeName(transactionType)) ==
+                    TransactionDirection.outDir
+                ? SarMoney.toApiJsonNumber(
+                    SarMoney.add(
+                      SarMoney.parseMinorOrZero(amount),
+                      SarMoney.parseMinorOrZero(fee),
+                    ),
+                  )
+                : 0.0),
         totalCredit = totalCredit ??
-            (direction == TransactionDirection.outDir
-                ? 0.0
-                : (transactionType == 'SALARY' ||
-                        transactionType == 'TRANSFER_IN' ||
-                        transactionType == 'DEPOSIT' ||
-                        transactionType == 'REFUND'
-                    ? amount
-                    : 0.0)),
+            ((direction ?? TransactionModel.directionForTypeName(transactionType)) ==
+                    TransactionDirection.inDir
+                ? SarMoney.toApiJsonNumber(SarMoney.parseMinorOrZero(amount))
+                : 0.0),
         normalizedMerchant = normalizedMerchant ?? merchant.trim().toUpperCase();
 
   bool get isValid => amount > 0 && currency == 'SAR' && confidence.overall > 0;
   bool get isIncome => direction == TransactionDirection.inDir;
   bool get isExpense => direction == TransactionDirection.outDir;
+  bool get isNeutral => direction == TransactionDirection.neutral;
 
   String? get accountSuffix {
     if (cardLast4 != null && cardLast4!.isNotEmpty) return cardLast4;
@@ -192,7 +186,7 @@ class ParsedBankTransactionDto {
         source: json['source'] as String? ?? 'SMS',
         bank: json['bank'] as String? ?? 'UNKNOWN',
         transactionType: json['transactionType'] as String? ?? json['type'] as String? ?? 'PURCHASE',
-        direction: TransactionDirection.fromCode(json['direction'] as String?),
+        direction: TransactionDirection.tryFromCode(json['direction'] as String?),
         amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
         fee: (json['fee'] as num?)?.toDouble() ?? 0.0,
         tax: (json['tax'] as num?)?.toDouble() ?? 0.0,

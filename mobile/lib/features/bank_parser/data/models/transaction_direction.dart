@@ -14,14 +14,21 @@
     }
   }
 
-  static TransactionDirection fromCode(String? code) {
-    switch ((code ?? '').toUpperCase()) {
+  static TransactionDirection? tryFromCode(String? code) {
+    if (code == null) return null;
+    switch (code.trim().toUpperCase()) {
       case 'IN':
         return TransactionDirection.inDir;
       case 'OUT':
         return TransactionDirection.outDir;
-      default:
+      case 'NEUTRAL':
         return TransactionDirection.neutral;
+      default:
+        return null;
     }
+  }
+
+  static TransactionDirection fromCode(String? code) {
+    return tryFromCode(code) ?? TransactionDirection.neutral;
   }
 }

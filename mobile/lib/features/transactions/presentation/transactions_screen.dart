@@ -146,7 +146,11 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                     separatorBuilder: (_, _) => const SizedBox(height: 10),
                     itemBuilder: (context, index) {
                       final tx = filtered[index];
-                      final isExpense = tx.isExpense;
+                      final isIncome = tx.isIncome;
+                      final isNeutral = tx.isNeutral;
+                      final categoryLabel = isArabic
+                          ? (tx.categoryNameAr ?? tx.categoryNameEn ?? '—')
+                          : (tx.categoryNameEn ?? tx.categoryNameAr ?? '—');
 
                       return MizanCard(
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -171,7 +175,7 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                                   Row(
                                     children: [
                                       Text(
-                                        tx.categoryNameAr ?? '???',
+                                        categoryLabel,
                                         style: TextStyle(
                                           fontSize: 12,
                                           fontWeight: FontWeight.w600,
@@ -201,15 +205,34 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                                 ],
                               ),
                             ),
-                            Text(
-                              '${isExpense ? '-' : '+'} ${tx.amount.toStringAsFixed(2)} ${l10n.currencySar}',
-                              style: TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 14,
-                                color: isExpense
-                                    ? (isDark ? AppColors.darkTextPrimary : AppColors.lightTextPrimary)
-                                    : AppColors.accentBrightGreen,
-                              ),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Text(
+                                  tx.signedAmountDisplay(l10n.currencySar),
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                    color: isIncome
+                                        ? AppColors.accentBrightGreen
+                                        : isNeutral
+                                            ? (isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary)
+                                            : (isDark ? AppColors.darkTextPrimary : AppColors.lightTextPrimary),
+                                  ),
+                                ),
+                                if (tx.feeMinor > 0) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    isArabic
+                                        ? 'رسوم ${tx.formattedFee} ${l10n.currencySar}'
+                                        : 'Fee ${tx.formattedFee} ${l10n.currencySar}',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                           ],
                         ),

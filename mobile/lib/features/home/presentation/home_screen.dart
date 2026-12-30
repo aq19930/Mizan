@@ -9,6 +9,7 @@ import '../../../shared/widgets/mizan_card.dart';
 import '../../../shared/widgets/mizan_category_icon.dart';
 import '../../../shared/widgets/mizan_loading_skeleton.dart';
 import '../../auth/presentation/auth_state_provider.dart';
+import '../../bank_parser/data/models/transaction_direction.dart';
 import '../../transactions/presentation/widgets/spending_map_view.dart';
 import 'dashboard_provider.dart';
 
@@ -239,17 +240,15 @@ class HomeScreen extends ConsumerWidget {
                         itemBuilder: (context, index) {
                           if (data.recentTransactions.isNotEmpty && index < data.recentTransactions.length) {
                             final tx = data.recentTransactions[index];
-                            final isExpense = tx.isExpense;
                             return _buildTransactionItem(
                               context: context,
                               merchant: tx.merchant,
                               dateText: '${tx.transactionDate.hour}:${tx.transactionDate.minute.toString().padLeft(2, '0')}',
-                              amount: tx.amount,
-                              isExpense: isExpense,
+                              signedAmountText: tx.signedAmountDisplay(tx.currency),
+                              direction: tx.resolvedDirection,
                               iconKey: tx.categoryIcon ?? 'category',
                               colorHex: tx.categoryColorHex,
                               isDark: isDark,
-                              isArabic: isArabic,
                               onTap: () => context.push('/transactions/${tx.id}'),
                             );
                           }
@@ -260,12 +259,11 @@ class HomeScreen extends ConsumerWidget {
                               context: context,
                               merchant: 'Starbucks',
                               dateText: isArabic ? 'اليوم، 02:14 م' : 'Today, 2:14 PM',
-                              amount: 42.75,
-                              isExpense: true,
+                              signedAmountText: '- 42.75 SAR',
+                              direction: TransactionDirection.outDir,
                               iconKey: 'food',
                               colorHex: '#10B981',
                               isDark: isDark,
-                              isArabic: isArabic,
                               onTap: () => context.go(AppRoutes.transactions),
                             );
                           } else {
@@ -273,12 +271,11 @@ class HomeScreen extends ConsumerWidget {
                               context: context,
                               merchant: 'Uber',
                               dateText: isArabic ? 'اليوم، 10:32 ص' : 'Today, 10:32 AM',
-                              amount: 35.00,
-                              isExpense: true,
+                              signedAmountText: '- 35.00 SAR',
+                              direction: TransactionDirection.outDir,
                               iconKey: 'transport',
                               colorHex: '#3B82F6',
                               isDark: isDark,
-                              isArabic: isArabic,
                               onTap: () => context.go(AppRoutes.transactions),
                             );
                           }
@@ -300,14 +297,19 @@ class HomeScreen extends ConsumerWidget {
     required BuildContext context,
     required String merchant,
     required String dateText,
-    required double amount,
-    required bool isExpense,
+    required String signedAmountText,
+    required TransactionDirection direction,
     required String iconKey,
     required String? colorHex,
     required bool isDark,
-    required bool isArabic,
     required VoidCallback onTap,
   }) {
+    final amountColor = direction == TransactionDirection.inDir
+        ? AppColors.accentBrightGreen
+        : direction == TransactionDirection.neutral
+            ? (isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary)
+            : (isDark ? AppColors.darkTextPrimary : AppColors.lightTextPrimary);
+
     return MizanCard(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       onTap: onTap,
@@ -339,13 +341,11 @@ class HomeScreen extends ConsumerWidget {
             ),
           ),
           Text(
-            '${isExpense ? '-' : '+'} ${amount.toStringAsFixed(2)} ${isArabic ? "SAR" : "SAR"}',
+            signedAmountText,
             style: TextStyle(
               fontWeight: FontWeight.bold,
               fontSize: 14,
-              color: isExpense
-                  ? (isDark ? AppColors.darkTextPrimary : AppColors.lightTextPrimary)
-                  : AppColors.accentBrightGreen,
+              color: amountColor,
             ),
           ),
         ],

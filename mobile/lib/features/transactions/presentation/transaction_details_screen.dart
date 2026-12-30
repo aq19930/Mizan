@@ -7,6 +7,7 @@ import '../../../shared/widgets/mizan_app_bar.dart';
 import '../../../shared/widgets/mizan_button.dart';
 import '../../../shared/widgets/mizan_card.dart';
 import '../../../shared/widgets/mizan_category_icon.dart';
+import '../data/models/transaction_model.dart';
 import 'transactions_provider.dart';
 
 class TransactionDetailsScreen extends ConsumerWidget {
@@ -18,14 +19,50 @@ class TransactionDetailsScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final transactions = ref.watch(transactionsProvider).valueOrNull ?? [];
+    final transactionsAsync = ref.watch(transactionsProvider);
 
-    final tx = transactions.firstWhere(
-      (t) => t.id == transactionId,
-      orElse: () => transactions.isNotEmpty ? transactions.first : throw Exception('Not found'),
+    return transactionsAsync.when(
+      loading: () => Scaffold(
+        appBar: MizanAppBar(title: l10n.transactionDetails),
+        body: const Center(child: CircularProgressIndicator()),
+      ),
+      error: (_, _) => Scaffold(
+        appBar: MizanAppBar(title: l10n.transactionDetails),
+        body: Center(child: Text(l10n.noTransactions)),
+      ),
+      data: (transactions) {
+        final match = transactions.where((t) => t.id == transactionId);
+        if (match.isEmpty) {
+          return Scaffold(
+            appBar: MizanAppBar(title: l10n.transactionDetails),
+            body: Center(child: Text(l10n.noTransactions)),
+          );
+        }
+        final tx = match.first;
+        return _buildDetailsScaffold(context, ref, l10n, isDark, tx);
+      },
     );
+  }
 
+  Widget _buildDetailsScaffold(
+    BuildContext context,
+    WidgetRef ref,
+    AppLocalizations l10n,
+    bool isDark,
+    TransactionModel tx,
+  ) {
+
+    final isArabic = Localizations.localeOf(context).languageCode == 'ar';
     final isExpense = tx.isExpense;
+    final isIncome = tx.isIncome;
+    final directionLabel = isIncome
+        ? (isArabic ? 'دخل' : 'Income')
+        : isExpense
+            ? (isArabic ? 'مصروف' : 'Expense')
+            : (isArabic ? 'محايد' : 'Neutral');
+    final categoryLabel = isArabic
+        ? (tx.categoryNameAr ?? tx.categoryNameEn ?? '—')
+        : (tx.categoryNameEn ?? tx.categoryNameAr ?? '—');
 
     void delete() {
       showDialog(
@@ -87,11 +124,15 @@ class TransactionDetailsScreen extends ConsumerWidget {
                     ),
                     const SizedBox(height: 16),
                     Text(
-                      '${isExpense ? '-' : '+'} ${tx.amount.toStringAsFixed(2)} ${l10n.currencySar}',
+                      tx.signedAmountDisplay(l10n.currencySar),
                       style: TextStyle(
                         fontSize: 32,
                         fontWeight: FontWeight.bold,
-                        color: isExpense ? AppColors.dangerRed : AppColors.accentBrightGreen,
+                        color: isIncome
+                            ? AppColors.accentBrightGreen
+                            : isExpense
+                                ? AppColors.dangerRed
+                                : (isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary),
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -109,7 +150,24 @@ class TransactionDetailsScreen extends ConsumerWidget {
                 padding: const EdgeInsets.all(16),
                 child: Column(
                   children: [
-                    _DetailRow(label: l10n.category, value: tx.categoryNameAr ?? '???'),
+                    _DetailRow(
+                      label: isArabic ? 'الاتجاه' : 'Direction',
+                      value: directionLabel,
+                    ),
+                    const Divider(height: 24),
+                    _DetailRow(label: l10n.category, value: categoryLabel),
+                    if (tx.feeMinor > 0) ...[
+                      const Divider(height: 24),
+                      _DetailRow(
+                        label: isArabic ? 'الرسوم' : 'Fee',
+                        value: '${tx.formattedFee} ${l10n.currencySar}',
+                      ),
+                      const Divider(height: 24),
+                      _DetailRow(
+                        label: isArabic ? 'إجمالي الخصم' : 'Total Debit',
+                        value: '${tx.formattedTotalDebit} ${l10n.currencySar}',
+                      ),
+                    ],
                     const Divider(height: 24),
                     _DetailRow(
                       label: l10n.transactionDate,
