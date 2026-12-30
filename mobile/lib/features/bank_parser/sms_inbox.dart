@@ -2,8 +2,11 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/money/sar_money.dart';
 import '../../core/network/dio_client.dart';
 import '../../core/notifications/notification_service.dart';
+import '../auth/presentation/auth_state_provider.dart';
+import '../budgets/presentation/budget_provider.dart';
 import '../home/presentation/dashboard_provider.dart';
 import '../commitments/presentation/commitments_provider.dart';
 import '../transactions/presentation/transactions_provider.dart';
@@ -42,25 +45,50 @@ class _Inbox extends ConsumerState<SmsInbox> {
 
   Future<void> load() async {
     final store = ref.read(secureStorageProvider);
+    final authState = ref.read(authStateProvider);
     final all = await store.readAll();
-    owner = all['owner'];
+    final storedOwner = all['owner']?.trim();
+    final activeAuthOwner = authState.isAuthenticated ? authState.user?.id.trim() : null;
+
+    // Require a valid non-empty owner; if an authenticated session is active,
+    // storedOwner must strictly match the authenticated user ID.
+    final resolvedOwner = (storedOwner != null &&
+            storedOwner.isNotEmpty &&
+            (activeAuthOwner == null ||
+                activeAuthOwner.isEmpty ||
+                activeAuthOwner == storedOwner))
+        ? storedOwner
+        : null;
+
+    owner = resolvedOwner;
+    if (resolvedOwner == null) {
+      if (!mounted) return;
+      setState(() {
+        enabled = false;
+        queue = {};
+      });
+      return;
+    }
+
     final on =
         android &&
-        owner != null &&
-        all['smsOwner'] == owner &&
+        all['smsOwner'] == resolvedOwner &&
         await smsChannel.invokeMethod<bool>('allowed') == true;
+    final prefix = 'review.$resolvedOwner.';
     if (!mounted) return;
     setState(() {
       enabled = on;
       queue = {
         for (final e in all.entries)
-          if (e.key.startsWith('review.$owner.') && e.value != 'done')
+          if (e.key.startsWith(prefix) && e.value != 'done')
             e.key: jsonDecode(e.value),
       };
     });
   }
 
   Future<void> toggle(bool value) async {
+    final currentOwner = owner;
+    if (currentOwner == null || currentOwner.isEmpty) return;
     final store = ref.read(secureStorageProvider);
     if (value) {
       if (!await NotificationService().requestPermissions() ||
@@ -68,7 +96,7 @@ class _Inbox extends ConsumerState<SmsInbox> {
         hint('فعّل أذونات الرسائل والإشعارات من إعدادات الجهاز');
         return;
       }
-      await store.write(key: 'smsOwner', value: owner);
+      await store.write(key: 'smsOwner', value: currentOwner);
     } else {
       await store.delete(key: 'smsOwner');
     }
@@ -76,6 +104,11 @@ class _Inbox extends ConsumerState<SmsInbox> {
   }
 
   Future<void> manual() async {
+    final currentOwner = owner;
+    if (currentOwner == null || currentOwner.isEmpty) {
+      hint('يرجى تسجيل الدخول أولاً');
+      return;
+    }
     final item = extractSms(input.text.trim(), '', 0);
     if (item == null) {
       hint(
@@ -86,13 +119,22 @@ class _Inbox extends ConsumerState<SmsInbox> {
     setState(() => busy = true);
     try {
       final store = ref.read(secureStorageProvider);
-      final key = "review.$owner.${item['hash']}";
+      final liveOwner = await store.read(key: 'owner');
+      if (liveOwner != currentOwner) {
+        await load();
+        return;
+      }
+      final key = "review.$currentOwner.${item['hash']}";
       if (await store.containsKey(key: key)) {
         hint('سبق تحليل هذه الرسالة');
         return;
       }
       item['time'] = DateTime.now().millisecondsSinceEpoch;
       await classify(item, ref.read(dioProvider));
+      if (await store.read(key: 'owner') != currentOwner) {
+        await load();
+        return;
+      }
       await store.write(key: key, value: jsonEncode(item));
       if (mounted) {
         input.clear();
@@ -104,7 +146,19 @@ class _Inbox extends ConsumerState<SmsInbox> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) {
+    ref.listen<AuthState>(authStateProvider, (previous, next) {
+      if (previous?.user?.id != next.user?.id ||
+          previous?.isAuthenticated != next.isAuthenticated) {
+        setState(() {
+          enabled = false;
+          queue = {};
+          owner = null;
+        });
+        load();
+      }
+    });
+    return Scaffold(
     appBar: AppBar(title: const Text('مراجعة الرسائل والفواتير')),
     body: RefreshIndicator(
       onRefresh: load,
@@ -154,6 +208,7 @@ class _Inbox extends ConsumerState<SmsInbox> {
       ),
     ),
   );
+  }
 }
 
 class _Review extends ConsumerStatefulWidget {
@@ -171,16 +226,40 @@ class _Review extends ConsumerStatefulWidget {
 }
 
 class _ReviewState extends ConsumerState<_Review> {
-  late String kind = widget.item['kind'];
-  late final amount = TextEditingController(
-    text: widget.item['amount'].toString(),
+  late String kind = widget.item['kind']?.toString() ?? '';
+  late final TextEditingController amount = TextEditingController(
+    text: _initialAmountText(),
   );
-  final name = TextEditingController();
+  late final TextEditingController fee = TextEditingController(
+    text: _initialFeeText(),
+  );
+  late final TextEditingController name = TextEditingController(
+    text: widget.item['merchant']?.toString() ?? '',
+  );
   DateTime? due;
   bool busy = false;
+  String? errorMessage;
+
+  String _initialAmountText() {
+    final minor = widget.item['amountMinor'];
+    if (minor is int && minor > 0) return SarMoney.formatMinor(minor);
+    final parsed = SarMoney.tryParseMinor(widget.item['amount']);
+    if (parsed != null && parsed > 0) return SarMoney.formatMinor(parsed);
+    return widget.item['amount']?.toString() ?? '';
+  }
+
+  String _initialFeeText() {
+    final minor = widget.item['feeMinor'];
+    if (minor is int && minor > 0) return SarMoney.formatMinor(minor);
+    final parsed = SarMoney.tryParseMinor(widget.item['fee']);
+    if (parsed != null && parsed > 0) return SarMoney.formatMinor(parsed);
+    return '0.00';
+  }
+
   @override
   void dispose() {
     amount.dispose();
+    fee.dispose();
     name.dispose();
     super.dispose();
   }
@@ -193,23 +272,36 @@ class _ReviewState extends ConsumerState<_Review> {
 
   Future<void> decide(bool approve) async {
     if (busy) return;
-    final n = double.tryParse(amount.text);
     final bill = kind == 'DUE';
+    final amountMinor = SarMoney.tryParseStrictInputMinor(amount.text);
+    final feeRaw = fee.text.trim();
+    final feeMinor = feeRaw.isEmpty
+        ? 0
+        : SarMoney.tryParseStrictInputMinor(feeRaw);
+
     if (approve &&
         (kind.isEmpty ||
-            n == null ||
-            !n.isFinite ||
-            n <= 0 ||
-            n > 999999999 ||
-            (n * 100 - (n * 100).round()).abs() > 0.00001)) {
+            amountMinor == null ||
+            amountMinor <= 0 ||
+            amountMinor > 99999999999)) {
+      setState(() => errorMessage = 'راجع المبلغ ونوع العملية');
       hint('راجع المبلغ ونوع العملية');
       return;
     }
+    if (approve && !bill && (feeMinor == null || feeMinor < 0 || feeMinor > 99999999999)) {
+      setState(() => errorMessage = 'راجع قيمة الرسوم (يجب أن تكون صفراً أو أكبر)');
+      hint('راجع قيمة الرسوم (يجب أن تكون صفراً أو أكبر)');
+      return;
+    }
     if (approve && bill && due == null) {
+      setState(() => errorMessage = 'اختر تاريخ استحقاق الفاتورة');
       hint('اختر تاريخ استحقاق الفاتورة');
       return;
     }
-    setState(() => busy = true);
+    setState(() {
+      busy = true;
+      errorMessage = null;
+    });
     try {
       final store = ref.read(secureStorageProvider);
       final owner = await store.read(key: 'owner');
@@ -218,20 +310,24 @@ class _ReviewState extends ConsumerState<_Review> {
       }
       if (approve) {
         final title = name.text.trim().isEmpty
-            ? labels[kind]!
+            ? (labels[kind] ?? kind)
             : name.text.trim();
         final date = DateTime.fromMillisecondsSinceEpoch(
           widget.item['time'],
           isUtc: true,
         ).toIso8601String();
-        final hash = widget.item['hash'];
+        final hash = widget.item['hash']?.toString() ?? '';
+        final currency = widget.item['currency']?.toString() ?? 'SAR';
+        final effectiveFeeMinor = bill ? 0 : (feeMinor ?? 0);
+        final isCredit = credits.contains(kind);
+
         await ref
             .read(dioProvider)
             .post(
               bill ? '/commitments' : '/transactions/detected',
               data: {
-                'amount': n,
-                'currency': 'SAR',
+                'amount': SarMoney.toApiJsonNumber(amountMinor!),
+                'currency': currency,
                 if (bill) ...{
                   'title': title,
                   'category': 'Utilities',
@@ -243,6 +339,8 @@ class _ReviewState extends ConsumerState<_Review> {
                   'reference': 'sms:$hash',
                 } else ...{
                   'type': kind,
+                  'direction': isCredit ? 'IN' : 'OUT',
+                  'fee': SarMoney.toApiJsonNumber(effectiveFeeMinor),
                   'merchant': title,
                   'transactionDate': date,
                   'source': 'SMS',
@@ -253,8 +351,10 @@ class _ReviewState extends ConsumerState<_Review> {
               },
             );
         if (mounted) {
+          ref.invalidate(walletsProvider);
           ref.invalidate(dashboardProvider);
           ref.invalidate(transactionsProvider);
+          ref.invalidate(budgetsProvider);
           ref.invalidate(commitmentsProvider);
         }
       }
@@ -262,6 +362,9 @@ class _ReviewState extends ConsumerState<_Review> {
       hint(approve ? 'تمت الإضافة' : 'تم الرفض بدون إضافة');
       if (mounted) await widget.reload();
     } catch (_) {
+      if (mounted) {
+        setState(() => errorMessage = 'تعذر تأكيد العملية، حاول مجدداً');
+      }
       hint('تعذر تأكيد العملية، حاول مجدداً');
     } finally {
       if (mounted) setState(() => busy = false);
@@ -274,6 +377,22 @@ class _ReviewState extends ConsumerState<_Review> {
     final stamp = DateTime.fromMillisecondsSinceEpoch(
       item['time'],
     ).toString().substring(0, 16);
+    final currency = item['currency']?.toString() ?? 'SAR';
+    final isBill = kind == 'DUE';
+    final isCredit = credits.contains(kind);
+    final directionBadge = isBill
+        ? 'التزام غير مسدد • بدون خصم'
+        : isCredit
+        ? 'اتجاه العملية: دخل (+)'
+        : 'اتجاه العملية: مصروف (-)';
+    final currentAmountMinor = SarMoney.tryParseStrictInputMinor(amount.text) ?? 0;
+    final currentFeeMinor = isBill
+        ? 0
+        : (SarMoney.tryParseStrictInputMinor(fee.text.trim().isEmpty ? '0' : fee.text) ?? 0);
+    final totalDebitMinor = (!isBill && !isCredit)
+        ? SarMoney.add(currentAmountMinor, currentFeeMinor)
+        : 0;
+
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -283,10 +402,27 @@ class _ReviewState extends ConsumerState<_Review> {
             Text(
               "${item['ai'] ? 'Gemini' : 'تحليل محلي'} • ${item['sender']} • $stamp",
             ),
+            const SizedBox(height: 6),
+            Text(
+              '$directionBadge • $currency',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
             if (item['multiple'] == true)
               const Text(
-                'ورد أكثر من مبلغ. تأكد من مبلغ العملية قبل الموافقة.',
+                'ورد أكثر من مبلغ. تأكد من مبلغ العملية والرسوم قبل الموافقة.',
               ),
+            if (errorMessage != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                errorMessage!,
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.error,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
             DropdownButtonFormField<String>(
               initialValue: kind.isEmpty ? null : kind,
               hint: const Text('اختر النوع'),
@@ -303,13 +439,37 @@ class _ReviewState extends ConsumerState<_Review> {
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: true,
               ),
-              decoration: const InputDecoration(labelText: 'المبلغ بالريال'),
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                labelText: 'المبلغ ($currency)',
+              ),
             ),
+            if (!isBill)
+              TextField(
+                controller: fee,
+                enabled: !busy,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  labelText: 'الرسوم ($currency)',
+                ),
+              ),
+            if (!isBill && !isCredit && currentFeeMinor > 0) ...[
+              const SizedBox(height: 6),
+              Text(
+                'إجمالي الخصم: ${SarMoney.formatMinor(totalDebitMinor)} $currency',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
             TextField(
               controller: name,
               enabled: !busy,
               decoration: const InputDecoration(
-                labelText: 'اسم الجهة (اختياري)',
+                labelText: 'اسم الجهة / التاجر (اختياري)',
               ),
             ),
             if (kind == 'DUE')

@@ -1,13 +1,18 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:mobile/l10n/app_localizations.dart';
+import '../../../core/money/sar_money.dart';
+import '../../../core/network/dio_client.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/widgets/mizan_app_bar.dart';
 import '../../../shared/widgets/mizan_button.dart';
 import '../../../shared/widgets/mizan_category_icon.dart';
 import '../../../shared/widgets/mizan_text_field.dart';
+import '../../budgets/presentation/budget_provider.dart';
+import '../../home/presentation/dashboard_provider.dart';
+import '../data/models/transaction_model.dart';
 import 'transactions_provider.dart';
 
 class AddTransactionScreen extends ConsumerStatefulWidget {
@@ -18,23 +23,30 @@ class AddTransactionScreen extends ConsumerStatefulWidget {
 }
 
 class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
-  int _transactionType = 0; // 0 = Expense, 1 = Income
+  int _transactionType = TransactionTypeCode.purchase; // 0 = Expense, 11 = Deposit (Income)
   final _amountController = TextEditingController();
   final _merchantController = TextEditingController();
   final _notesController = TextEditingController();
   String _selectedCategory = 'food';
   bool _isLoading = false;
+  String? _errorMessage;
+  String? _draftReferenceNumber;
+
+  static int _draftSequence = 0;
 
   final List<Map<String, String>> _categories = const [
-    {'key': 'food', 'name': 'مطاعم ومقاهي', 'icon': 'restaurant', 'color': '#F59E0B'},
-    {'key': 'groceries', 'name': 'بقالة ومواد', 'icon': 'local_grocery_store', 'color': '#10B981'},
-    {'key': 'transport', 'name': 'مواصلات ونقل', 'icon': 'directions_car', 'color': '#6366F1'},
-    {'key': 'shopping', 'name': 'تسوق ومستلزمات', 'icon': 'shopping_bag', 'color': '#EC4899'},
-    {'key': 'bills', 'name': 'فواتير وخدمات', 'icon': 'bolt', 'color': '#EAB308'},
-    {'key': 'health', 'name': 'صحة وصيدليات', 'icon': 'medical_services', 'color': '#EF4444'},
-    {'key': 'entertainment', 'name': 'ترفيه وأنشطة', 'icon': 'movie', 'color': '#8B5CF6'},
-    {'key': 'other', 'name': 'أخرى', 'icon': 'more_horiz', 'color': '#6B7280'},
+    {'key': 'food', 'nameAr': 'مطاعم ومقاهي', 'nameEn': 'Food & Drinks', 'icon': 'restaurant', 'color': '#F59E0B'},
+    {'key': 'groceries', 'nameAr': 'بقالة ومواد', 'nameEn': 'Groceries', 'icon': 'local_grocery_store', 'color': '#10B981'},
+    {'key': 'transport', 'nameAr': 'مواصلات ونقل', 'nameEn': 'Transport', 'icon': 'directions_car', 'color': '#6366F1'},
+    {'key': 'shopping', 'nameAr': 'تسوق ومستلزمات', 'nameEn': 'Shopping', 'icon': 'shopping_bag', 'color': '#EC4899'},
+    {'key': 'bills', 'nameAr': 'فواتير وخدمات', 'nameEn': 'Bills', 'icon': 'bolt', 'color': '#EAB308'},
+    {'key': 'health', 'nameAr': 'صحة وصيدليات', 'nameEn': 'Health', 'icon': 'medical_services', 'color': '#EF4444'},
+    {'key': 'entertainment', 'nameAr': 'ترفيه وأنشطة', 'nameEn': 'Entertainment', 'icon': 'movie', 'color': '#8B5CF6'},
+    {'key': 'other', 'nameAr': 'أخرى', 'nameEn': 'Other', 'icon': 'more_horiz', 'color': '#6B7280'},
   ];
+
+  bool get _isExpense =>
+      TransactionModel.directionForType(_transactionType).code == 'OUT';
 
   @override
   void dispose() {
@@ -44,18 +56,159 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
     super.dispose();
   }
 
-  void _save() async {
-    final amount = double.tryParse(_amountController.text) ?? 0.0;
-    if (amount <= 0) return;
-    if (_merchantController.text.trim().isEmpty) return;
+  void _invalidateDraftReference() {
+    _draftReferenceNumber = null;
+  }
 
-    setState(() => _isLoading = true);
-    await Future.delayed(const Duration(milliseconds: 500));
+  String _ensureDraftReference() {
+    _draftSequence += 1;
+    return _draftReferenceNumber ??=
+        'manual-${DateTime.now().toUtc().millisecondsSinceEpoch}-$_draftSequence';
+  }
 
-    if (mounted) {
-      setState(() => _isLoading = false);
+  Future<String?> _resolvePrimaryWalletId(Dio dio) async {
+    final res = await dio.get('/wallets');
+    final data = res.data;
+    if (data is List && data.isNotEmpty) {
+      final first = data.first;
+      if (first is Map<String, dynamic>) {
+        final id = first['id']?.toString();
+        if (id != null && id.isNotEmpty) return id;
+      }
+    }
+    return null;
+  }
+
+  Future<String?> _resolveCategoryId(Dio dio, String categoryKey) async {
+    try {
+      final res = await dio.get('/categories');
+      final data = res.data;
+      if (data is List) {
+        for (final item in data) {
+          if (item is Map<String, dynamic>) {
+            final key = item['key']?.toString().toLowerCase();
+            if (key == categoryKey.toLowerCase()) {
+              final id = item['id']?.toString();
+              if (id != null && id.isNotEmpty) return id;
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // Category resolution is optional; server accepts null categoryId.
+    }
+    return null;
+  }
+
+  String _describeFailure(Object error, bool isArabic) {
+    if (error is DioException) {
+      final code = error.response?.statusCode;
+      if (code == 401 || code == 403) {
+        return isArabic
+            ? 'انتهت الجلسة أو لا توجد صلاحية. يرجى تسجيل الدخول والمحاولة مجدداً.'
+            : 'Session expired or unauthorized. Please sign in and retry.';
+      }
+      if (code == 409) {
+        return isArabic
+            ? 'حدث تعارض أثناء تحديث الرصيد. يرجى إعادة المحاولة.'
+            : 'Balance update conflict detected. Please retry.';
+      }
+      if (code == 400) {
+        return isArabic
+            ? 'بيانات العملية غير مقبولة من الخادم. راجع المدخلات وأعد المحاولة.'
+            : 'Transaction data was rejected. Review inputs and retry.';
+      }
+    }
+    return isArabic
+        ? 'تعذر حفظ العملية عبر الخادم. تم الاحتفاظ بمدخلاتك لإعادة المحاولة.'
+        : 'Could not save transaction to the server. Your inputs were preserved so you can retry.';
+  }
+
+  Future<void> _save() async {
+    if (_isLoading) return;
+    final isArabic = Localizations.localeOf(context).languageCode == 'ar';
+
+    final amountMinor = SarMoney.tryParseStrictInputMinor(_amountController.text);
+    if (amountMinor == null || amountMinor <= 0 || amountMinor > 99999999999) {
+      setState(() {
+        _errorMessage = isArabic
+            ? 'أدخل مبلغاً صحيحاً أكبر من صفر (بحد أقصى خانتين عشريتين).'
+            : 'Enter a valid amount greater than zero (up to 2 decimal places).';
+      });
+      return;
+    }
+
+    final merchant = _merchantController.text.trim();
+    if (merchant.isEmpty) {
+      setState(() {
+        _errorMessage = isArabic
+            ? 'يرجى إدخال اسم الجهة أو التاجر.'
+            : 'Please enter the merchant or description.';
+      });
+      return;
+    }
+
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final dio = ref.read(dioProvider);
+      final walletId = await _resolvePrimaryWalletId(dio);
+      if (walletId == null) {
+        if (!mounted) return;
+        setState(() {
+          _isLoading = false;
+          _errorMessage = isArabic
+              ? 'لا توجد محفظة نشطة مرتبطة بحسابك لحفظ العملية.'
+              : 'No active wallet found for your account.';
+        });
+        return;
+      }
+
+      final categoryId = await _resolveCategoryId(dio, _selectedCategory);
+      final referenceNumber = _ensureDraftReference();
+      final notes = _notesController.text.trim();
+
+      await dio.post(
+        '/transactions',
+        data: {
+          'walletId': walletId,
+          'transactionType': _transactionType,
+          'amount': SarMoney.toApiJsonNumber(amountMinor),
+          'currency': 'SAR',
+          'merchant': merchant,
+          'categoryId': categoryId,
+          'transactionDate': DateTime.now().toUtc().toIso8601String(),
+          if (notes.isNotEmpty) 'notes': notes,
+          'referenceNumber': referenceNumber,
+        },
+      );
+
+      _invalidateDraftReference();
+      ref.invalidate(walletsProvider);
       ref.invalidate(transactionsProvider);
-      context.pop();
+      ref.invalidate(dashboardProvider);
+      ref.invalidate(budgetsProvider);
+
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isArabic ? 'تم حفظ العملية بنجاح' : 'Transaction saved successfully',
+          ),
+          backgroundColor: AppColors.primaryDeepGreen,
+        ),
+      );
+      Navigator.of(context).maybePop(true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = _describeFailure(e, isArabic);
+      });
     }
   }
 
@@ -63,6 +216,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isArabic = Localizations.localeOf(context).languageCode == 'ar';
 
     return Scaffold(
       appBar: MizanAppBar(title: l10n.addTransaction),
@@ -78,23 +232,88 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                   Expanded(
                     child: _TypeButton(
                       label: l10n.expense,
-                      isSelected: _transactionType == 0,
+                      isSelected: _isExpense,
                       activeColor: AppColors.dangerRed,
-                      onTap: () => setState(() => _transactionType = 0),
+                      onTap: _isLoading
+                          ? null
+                          : () {
+                              setState(() {
+                                _transactionType = TransactionTypeCode.purchase;
+                                _errorMessage = null;
+                                _invalidateDraftReference();
+                              });
+                            },
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: _TypeButton(
                       label: l10n.income,
-                      isSelected: _transactionType == 1,
+                      isSelected: !_isExpense,
                       activeColor: AppColors.accentBrightGreen,
-                      onTap: () => setState(() => _transactionType = 1),
+                      onTap: _isLoading
+                          ? null
+                          : () {
+                              setState(() {
+                                _transactionType = TransactionTypeCode.deposit;
+                                _errorMessage = null;
+                                _invalidateDraftReference();
+                              });
+                            },
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 28),
+              const SizedBox(height: 24),
+
+              if (_errorMessage != null) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppColors.dangerRed.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: AppColors.dangerRed.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.error_outline,
+                            color: AppColors.dangerRed,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _errorMessage!,
+                              style: const TextStyle(
+                                color: AppColors.dangerRed,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: TextButton.icon(
+                          onPressed: _isLoading ? null : _save,
+                          icon: const Icon(Icons.refresh, size: 16),
+                          label: Text(isArabic ? 'إعادة المحاولة' : 'Retry'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
 
               // Large Numeric Amount Input
               Center(
@@ -103,16 +322,22 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                     IntrinsicWidth(
                       child: TextField(
                         controller: _amountController,
+                        enabled: !_isLoading,
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         inputFormatters: [
-                          FilteringTextInputFormatter.allow(RegExp(r'^\d+\.?\d{0,2}')),
+                          FilteringTextInputFormatter.allow(
+                            RegExp(r'^[0-9٠-٩۰-۹]+[.,٫]?[0-9٠-٩۰-۹]{0,2}'),
+                          ),
                         ],
                         autofocus: true,
                         textAlign: TextAlign.center,
+                        onChanged: (_) => _invalidateDraftReference(),
                         style: TextStyle(
                           fontSize: 42,
                           fontWeight: FontWeight.bold,
-                          color: _transactionType == 0 ? AppColors.dangerRed : AppColors.accentBrightGreen,
+                          color: _isExpense
+                              ? AppColors.dangerRed
+                              : AppColors.accentBrightGreen,
                         ),
                         decoration: const InputDecoration(
                           border: InputBorder.none,
@@ -137,8 +362,9 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
               MizanTextField(
                 controller: _merchantController,
                 label: l10n.merchant,
-                hint: 'البيك، جرير، أوبر...',
+                hint: isArabic ? 'البيك، جرير، أوبر...' : 'Merchant or description...',
                 prefixIcon: const Icon(Icons.storefront_outlined, size: 20),
+                onChanged: (_) => _invalidateDraftReference(),
               ),
               const SizedBox(height: 20),
 
@@ -161,14 +387,19 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                       colorHex: cat['color'],
                       size: 24,
                     ),
-                    label: Text(cat['name']!),
+                    label: Text(isArabic ? cat['nameAr']! : cat['nameEn']!),
                     selected: isSelected,
                     selectedColor: AppColors.primaryDeepGreen.withValues(alpha: 0.18),
-                    onSelected: (selected) {
-                      if (selected) {
-                        setState(() => _selectedCategory = cat['key']!);
-                      }
-                    },
+                    onSelected: _isLoading
+                        ? null
+                        : (selected) {
+                            if (selected) {
+                              setState(() {
+                                _selectedCategory = cat['key']!;
+                                _invalidateDraftReference();
+                              });
+                            }
+                          },
                   );
                 }).toList(),
               ),
@@ -181,6 +412,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                 hint: l10n.optional,
                 prefixIcon: const Icon(Icons.edit_note_outlined, size: 20),
                 maxLines: 2,
+                onChanged: (_) => _invalidateDraftReference(),
               ),
               const SizedBox(height: 32),
 
@@ -191,7 +423,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                 child: MizanButton(
                   text: l10n.save,
                   isLoading: _isLoading,
-                  onPressed: _save,
+                  onPressed: _isLoading ? null : _save,
                 ),
               ),
               const SizedBox(height: 16),
@@ -207,7 +439,7 @@ class _TypeButton extends StatelessWidget {
   final String label;
   final bool isSelected;
   final Color activeColor;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   const _TypeButton({
     required this.label,

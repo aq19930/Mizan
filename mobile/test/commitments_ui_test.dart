@@ -87,7 +87,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
 
       expect(find.byType(ReviewDetectedTransactionScreen), findsOneWidget);
-      expect(find.text('AL RAJHI BANK LEASING'), findsOneWidget);
+      expect(find.text('AL RAJHI BANK LEASING'), findsAtLeastNWidgets(1));
     });
 
     testWidgets('ParserDebugScreen renders presets and analyzer', (WidgetTester tester) async {

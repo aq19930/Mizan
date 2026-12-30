@@ -3,6 +3,7 @@ import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:mobile/core/money/sar_money.dart';
 
 const smsChannel = MethodChannel('mizan/sms');
 const labels = {
@@ -60,15 +61,40 @@ Map<String, dynamic>? extractSms(String raw, String sender, int time) {
   final money = RegExp(
     '(?<![0-9.,])$number\\s*$currency|$currency\\s*:?\\s*$number(?![0-9.,])',
   );
-  final match = money.firstMatch(text);
-  if (match == null) return null;
-  final amount = double.tryParse(
-    ((match[1] ?? match[3]!) + (match[2] ?? match[4] ?? '')).replaceAll(
-      ',',
-      '',
-    ),
+  final allMoneyMatches = money.allMatches(text).toList();
+  if (allMoneyMatches.isEmpty) return null;
+
+  // Detect an explicit fee clause (e.g. "رسوم 5.75 ريال", "fee: SAR 5.75")
+  // only when a distinct principal amount also exists in the message.
+  final feePattern = RegExp(
+    '(?:الرسوم|رسوم(?:\\s+التحويل|\\s+العملية)?|عمولة|fees?|charges?)\\s*:?\\s*(?:$currency\\s*:?\\s*)?$number(?:\\s*$currency)?',
   );
-  if (amount == null || amount <= 0) return null;
+  final feeMatch = feePattern.firstMatch(text);
+  int feeMinor = 0;
+  RegExpMatch principalMatch = allMoneyMatches.first;
+
+  if (feeMatch != null && allMoneyMatches.length > 1) {
+    final feeStr = (feeMatch[1]! + (feeMatch[2] ?? '')).replaceAll(',', '');
+    final parsedFeeMinor = SarMoney.tryParseStrictInputMinor(feeStr) ?? 0;
+    if (parsedFeeMinor > 0) {
+      // Pick the first money match outside the fee clause as the principal amount.
+      final nonFeeMatches = allMoneyMatches.where(
+        (m) => m.end <= feeMatch.start || m.start >= feeMatch.end,
+      );
+      if (nonFeeMatches.isNotEmpty) {
+        principalMatch = nonFeeMatches.first;
+        feeMinor = parsedFeeMinor;
+      }
+    }
+  }
+
+  final principalStr =
+      ((principalMatch[1] ?? principalMatch[3]!) +
+              (principalMatch[2] ?? principalMatch[4] ?? ''))
+          .replaceAll(',', '');
+  final amountMinor = SarMoney.tryParseStrictInputMinor(principalStr);
+  if (amountMinor == null || amountMinor <= 0) return null;
+  final amount = SarMoney.toApiJsonNumber(amountMinor);
   final hits = <int, String>{};
   for (final e in _terms.entries) {
     for (final m in RegExp(e.key).allMatches(text)) {
@@ -108,15 +134,25 @@ Map<String, dynamic>? extractSms(String raw, String sender, int time) {
       ? 'PURCHASE'
       : '';
   final hash = sha256.convert(utf8.encode('$sender|$time|$raw')).toString();
+  final direction = kind == 'DUE'
+      ? 'DUE'
+      : credits.contains(kind)
+      ? 'IN'
+      : 'OUT';
   return {
     'hash': hash,
     'sender': sender,
     'time': time,
     'amount': amount,
+    'amountMinor': amountMinor,
+    'fee': SarMoney.toApiJsonNumber(feeMinor),
+    'feeMinor': feeMinor,
+    'currency': 'SAR',
+    'direction': direction,
     'kind': kind,
     'cues': cues,
     'ai': false,
-    'multiple': money.allMatches(text).length > 1,
+    'multiple': allMoneyMatches.length > 1,
   };
 }
 

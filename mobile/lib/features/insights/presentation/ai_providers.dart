@@ -266,8 +266,10 @@ class LoanScenarioNotifier extends StateNotifier<LoanScenarioState> {
         annualRate: curRate,
         durationMonths: curDuration,
       );
+      if (!mounted) return;
       state = state.copyWith(result: res, isLoading: false);
     } catch (_) {
+      if (!mounted) return;
       state = state.copyWith(isLoading: false);
     }
   }
@@ -323,8 +325,10 @@ class WhatIfNotifier extends StateNotifier<WhatIfState> {
     state = state.copyWith(scenarioType: curType, amount: curAmount, isLoading: true);
     try {
       final res = await _service.simulateWhatIf(curType, curAmount);
+      if (!mounted) return;
       state = state.copyWith(result: res, isLoading: false);
     } catch (_) {
+      if (!mounted) return;
       state = state.copyWith(isLoading: false);
     }
   }
