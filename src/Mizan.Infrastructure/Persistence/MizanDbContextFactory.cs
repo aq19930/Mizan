@@ -20,7 +20,7 @@ public class MizanDbContextFactory : IDesignTimeDbContextFactory<MizanDbContext>
 
         if (usePostgres)
         {
-            var conn = connToUse ?? "Host=localhost;Port=5432;Database=postgres;Username=postgres;Password=postgres";
+            var conn = connToUse ?? throw new InvalidOperationException("Configure a design-time connection.");
             optionsBuilder.UseNpgsql(conn, npgsqlOptions =>
             {
                 npgsqlOptions.MigrationsAssembly(typeof(MizanDbContext).Assembly.FullName);
@@ -32,7 +32,7 @@ public class MizanDbContextFactory : IDesignTimeDbContextFactory<MizanDbContext>
         }
         else
         {
-            var conn = envConn ?? "Server=localhost;Database=MizanDb;Trusted_Connection=True;MultipleActiveResultSets=true;TrustServerCertificate=True";
+            var conn = connToUse ?? "Server=localhost;Database=MizanDb;Trusted_Connection=True;MultipleActiveResultSets=true;TrustServerCertificate=True";
             optionsBuilder.UseSqlServer(conn, sqlOptions =>
             {
                 sqlOptions.MigrationsAssembly(typeof(MizanDbContext).Assembly.FullName);

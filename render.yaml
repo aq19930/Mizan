@@ -6,7 +6,7 @@ services:
     dockerContext: .
     plan: free
     region: frankfurt
-    healthCheckPath: /health
+    healthCheckPath: /health/ready
     autoDeploy: true
     envVars:
       - key: ASPNETCORE_ENVIRONMENT
@@ -18,7 +18,7 @@ services:
       - key: Notification__Enabled
         value: "true"
       - key: AUTO_MIGRATE
-        value: "true"
+        value: "false"
       - key: ConnectionStrings__DefaultConnection
         sync: false
       - key: Jwt__Key

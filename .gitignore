@@ -34,3 +34,7 @@ keystore.properties
 # OS files
 .DS_Store
 Thumbs.db
+
+# Local development overrides
+appsettings.Local.json
+*.log

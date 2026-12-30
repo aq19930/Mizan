@@ -1,0 +1,106 @@
+# HTTP contract · Phase 1
+
+**Runtime baseline** 66 existing operations preserved plus GET /health/ready. The inventory below describes registered paths. Endpoint presence does not certify financial correctness. DTO source is [Mizan.Contracts](../src/Mizan.Contracts/). JSON uses camelCase. Send application/json over HTTPS. Configure /api exactly once. The current mobile base already contains /api.
+
+## Existing integration
+
+- Register or log in with email and password, plus fullName on registration. AuthResponse returns accessToken, refreshToken, expiresIn in seconds, userId, email and fullName. Supply Authorization bearer credentials on protected calls. Refresh once and replace both tokens. A repeated refresh ticket returns 401. Logout consumes a refresh ticket.
+- Forgot-password accepts email. Recovery uses code and password. SMTP unavailable can yield 503. Authentication throttling can yield 429. Handle 400, 401, 403, 404, 409 and 5xx explicitly. Legacy errors vary between text and JSON.
+- POST /api/messages/classify accepts a JSON array of 1–24 allowed keyword tokens, for example ["bill","due"]. Response 200 contains kind, 204 means local review, 400 invalid cues, 403 analysis disabled. No raw message, sender, amount, account or OTP goes to classification.
+- POST /api/transactions/detected follows explicit approval. For an unpaid invoice use POST /api/commitments with isRecurring=false, autoRenew=false, frequency=OneTime and a confirmed dueDate. Multiple amounts require review. Sequential duplicate checks do not guarantee concurrency safety.
+- GET /health/ready returns 200 when the wallet and transaction tables are readable and 503 on query failure. Internal jobs use X-Internal-Token and return 503 if unconfigured. Never supply job credentials to clients.
+
+## Version 1 design for review
+
+The /api/v1 prefix is approved. These candidate fields are **not live**. Keep legacy consumers on /api until contract tests, client migration and rollback are verified. Do not alias inconsistent legacy semantics.
+
+Example proposed POST /api/v1/transactions using synthetic data
+
+~~~json
+{"walletId":"00000000-0000-4000-8000-000000000001","type":"TRANSFER_OUT","amountMinor":20000,"feeMinor":500,"currency":"SAR","occurredAt":"2026-01-15T08:00:00Z"}
+~~~
+
+Require an Idempotency-Key per approved intent and scope it to owner and operation. Server derives direction and totals. Return 201 with id, direction OUT, debitMinor 20500 and creditMinor 0. A replay returns the recorded result. A reused key with different input returns 409. Reject unknown types, precision loss, negative fees, non-owned references and unsupported currency. Responses should use a stable error code, field errors and traceId without sensitive data.
+
+| Legacy integer | Meaning | Target direction |
+|---|---|---|
+| 1, 8, 10, 11 | Transfer in, refund, salary, deposit | IN |
+| 0, 2, 3, 4, 5, 6, 7 | Purchase, transfer out, local transfer, bill, POS, online purchase, ATM | OUT for existing single-leg records |
+| 9, 12, 13, 14 | Fee, fine, government payment, subscription | OUT |
+| 15, 16 | Adjustment, unknown | Separate audited workflow or reject |
+
+Legacy responses may default direction to OUT. Correct server mapping and typed Flutter fixtures together before switching readers.
+
+## Registered operations
+
+Public means no JWT required. Auth routes validate credentials, tickets or codes as appropriate. Job routes require a separate secret.
+
+| Module | Method and path | Access |
+|---|---|---|
+| Advisor | `POST /api/ai/chat` | JWT |
+| Advisor | `GET /api/ai/conversations` | JWT |
+| Advisor | `GET /api/ai/conversations/{id:guid}` | JWT |
+| Advisor | `DELETE /api/ai/conversations/{id:guid}` | JWT |
+| Advisor | `POST /api/ai/conversations` | JWT |
+| Advisor | `POST /api/ai/loan-scenario` | JWT |
+| Advisor | `POST /api/ai/purchase-scenario` | JWT |
+| Advisor | `POST /api/ai/financial-plan` | JWT |
+| Advisor | `GET /api/ai/suggested-questions` | Public |
+| Analytics | `GET /api/analysis/financial-health` | JWT |
+| Analytics | `GET /api/analysis/forecast` | JWT |
+| Analytics | `GET /api/analysis/commitments` | JWT |
+| Analytics | `GET /api/analysis/summary` | JWT |
+| Analytics | `POST /api/analysis/optimize-budget` | JWT |
+| Analytics | `POST /api/scenarios/loan` | JWT |
+| Analytics | `POST /api/scenarios/loan/compare` | JWT |
+| Analytics | `POST /api/scenarios/what-if` | JWT |
+| Analytics | `GET /api/analysis/cash-flow` | JWT |
+| Budget | `GET /api/budgets` | JWT |
+| Budget | `POST /api/budgets` | JWT |
+| Budget | `PUT /api/budgets/{id:guid}` | JWT |
+| Commitment | `GET /api/commitments` | JWT |
+| Commitment | `POST /api/commitments` | JWT |
+| Commitment | `GET /api/commitments/{id:guid}` | JWT |
+| Commitment | `PUT /api/commitments/{id:guid}` | JWT |
+| Commitment | `DELETE /api/commitments/{id:guid}` | JWT |
+| Commitment | `POST /api/commitments/{id:guid}/mark-paid` | JWT |
+| Commitment | `GET /api/commitments/upcoming` | JWT |
+| Commitment | `GET /api/commitments/summary` | JWT |
+| Commitment | `POST /api/commitments/match-transaction` | JWT |
+| Dashboard | `GET /api/analytics/dashboard` | JWT |
+| Identity | `POST /api/auth/register` | Public |
+| Identity | `POST /api/auth/login` | Public |
+| Identity | `POST /api/auth/refresh` | Public |
+| Identity | `POST /api/auth/logout` | Public |
+| Identity | `POST /api/auth/forgot-password` | Public |
+| Identity | `POST /api/auth/reset-password` | Public |
+| Identity | `GET /api/profile` | JWT |
+| Identity | `PUT /api/profile` | JWT |
+| Insights | `GET /api/ai/insights` | JWT |
+| Insights | `GET /api/ai/forecast` | JWT |
+| Job | `POST /internal/jobs/daily-summary` | Job |
+| Job | `POST /internal/jobs/commitment-reminders` | Job |
+| Notification | `POST /api/notifications/fcm-token` | JWT |
+| Notification | `DELETE /api/notifications/fcm-token` | JWT |
+| Settings | `GET /api/settings` | JWT |
+| Settings | `PUT /api/settings` | JWT |
+| System | `GET /health` | Public |
+| System | `GET /health/ready` | Public |
+| System | `GET /api/health` | Public |
+| System | `GET /api/system/version` | Public |
+| System | `GET /api/info` | Public |
+| System | `GET /api/categories` | Public |
+| Transactions | `GET /api/transactions` | JWT |
+| Transactions | `POST /api/transactions` | JWT |
+| Transactions | `POST /api/messages/classify` | JWT |
+| Transactions | `POST /api/transactions/detected` | JWT |
+| Transactions | `GET /api/accounts` | JWT |
+| Transactions | `POST /api/accounts` | JWT |
+| Transactions | `GET /api/income-rules` | JWT |
+| Transactions | `POST /api/income-rules` | JWT |
+| Transactions | `GET /api/transactions/{id:guid}` | JWT |
+| Transactions | `PUT /api/transactions/{id:guid}` | JWT |
+| Transactions | `DELETE /api/transactions/{id:guid}` | JWT |
+| Wallets | `GET /api/wallets` | JWT |
+| Wallets | `POST /api/wallets` | JWT |
+| Wallets | `PUT /api/wallets/{id:guid}` | JWT |

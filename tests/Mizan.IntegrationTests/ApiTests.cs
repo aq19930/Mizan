@@ -22,6 +22,8 @@ public class ApiTests
         start.Environment["AI__Provider"] = "Local";
         start.Environment["AUTO_MIGRATE"] = "false";
         start.Environment["RUN_MIGRATIONS"] = "false";
+        start.Environment["Jobs__InternalSecret"] = "";
+        start.Environment["Internal__JobsToken"] = "";
         using var server = Process.Start(start)!;
         try
         {
@@ -31,6 +33,10 @@ public class ApiTests
                 try { await client.GetAsync("/health"); break; }
                 catch (HttpRequestException) when (!server.HasExited) { await Task.Delay(200); }
             }
+            (await client.GetAsync("/health/ready")).EnsureSuccessStatusCode();
+            Assert.Equal(HttpStatusCode.ServiceUnavailable,
+                (await client.PostAsync("/internal/jobs/daily-summary", null)).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("transactions")).StatusCode);
             var reg = await client.PostAsJsonAsync("auth/register", new RegisterRequest("Test User", "test@example.org", "Example123!"));
             var auth = (await reg.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<AuthResponse>())!;
             Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync("auth/login", new LoginRequest(auth.Email,"wrong"))).StatusCode);
