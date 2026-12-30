@@ -432,6 +432,151 @@ void main() {
     });
   });
 
+  group('FIN-022 — VAT-Inclusive Fees, Negation & Ambiguity Confirmation', () {
+    test('keeps 200 + 5.75 = 205.75 when VAT/tax inclusion wording describes the fee (AR & EN)', () {
+      const vatCases = <String>[
+        'حوالة 200 ريال ورسوم 5.75 شاملة الضريبة',
+        'حوالة صادرة بمبلغ 200 ريال رسوم 5.75 ريال شاملة الضريبة',
+        'حوالة صادرة 200 ريال ورسوم 5.75 ريال شاملة 15% ضريبة القيمة المضافة',
+        'Outgoing transfer SAR 200.00 fee SAR 5.75 including VAT',
+        'Outgoing transfer SAR 200.00 fee SAR 5.75 (incl. 15% VAT)',
+        'Outgoing transfer SAR 200.00 fee SAR 5.75 VAT inclusive',
+      ];
+
+      for (var i = 0; i < vatCases.length; i++) {
+        final item = extractSms(vatCases[i], 'SyntheticBank', 1700000001000 + i)!;
+        expect(item['amountMinor'], 20000, reason: vatCases[i]);
+        expect(item['feeMinor'], 575, reason: vatCases[i]);
+        expect(item['totalDebitMinor'], 20575, reason: vatCases[i]);
+        expect(item['feeIncluded'], isFalse, reason: vatCases[i]);
+        expect(item['feeAmbiguous'], isFalse, reason: vatCases[i]);
+      }
+    });
+
+    test('decomposes 205 including fee 5 to 200 + 5 = 205 even when VAT wording also appears', () {
+      const feeIncludedCases = <String>[
+        'حوالة صادرة بمبلغ 205 ريال شامل رسوم 5',
+        'حوالة صادرة بمبلغ 205 ريال شاملة الرسوم 5 ريال',
+        'حوالة صادرة 205 ريال شاملة رسوم 5 ريال شاملة الضريبة',
+        'Outgoing transfer 205 SAR including fee 5',
+        'Outgoing transfer 205 SAR, fee 5 SAR included',
+      ];
+
+      for (var i = 0; i < feeIncludedCases.length; i++) {
+        final item = extractSms(feeIncludedCases[i], 'SyntheticBank', 1700000002000 + i)!;
+        expect(item['amountMinor'], 20000, reason: feeIncludedCases[i]);
+        expect(item['feeMinor'], 500, reason: feeIncludedCases[i]);
+        expect(item['totalDebitMinor'], 20500, reason: feeIncludedCases[i]);
+        expect(item['feeIncluded'], isTrue, reason: feeIncludedCases[i]);
+        expect(item['feeAmbiguous'], isFalse, reason: feeIncludedCases[i]);
+      }
+    });
+
+    test('does not deduct fee on Arabic and English negated or additive phrasing', () {
+      const negatedCases = <String>[
+        'حوالة صادرة بمبلغ 200 ريال غير مشمولة الرسوم 5 ريال',
+        'حوالة صادرة بمبلغ 200 ريال غير شامل الرسوم 5 ريال',
+        'حوالة صادرة بمبلغ 200 ريال لا تشمل الرسوم 5 ريال',
+        'حوالة صادرة بمبلغ 200 ريال، رسوم 5 ريال غير مشمولة',
+        'Outgoing transfer SAR 200.00 not including fee SAR 5.00',
+        'Outgoing transfer SAR 200.00, fee SAR 5.00 not included',
+        'Outgoing transfer SAR 200.00 excluding fee SAR 5.00',
+      ];
+
+      for (var i = 0; i < negatedCases.length; i++) {
+        final item = extractSms(negatedCases[i], 'SyntheticBank', 1700000003000 + i)!;
+        expect(item['amountMinor'], 20000, reason: negatedCases[i]);
+        expect(item['feeMinor'], 500, reason: negatedCases[i]);
+        expect(item['totalDebitMinor'], 20500, reason: negatedCases[i]);
+        expect(item['feeIncluded'], isFalse, reason: negatedCases[i]);
+        expect(item['feeAmbiguous'], isFalse, reason: negatedCases[i]);
+      }
+    });
+
+    test('flags unqualified inclusive wording and conflicting cues as ambiguous without silent deduction', () {
+      const ambiguousCases = <String>[
+        'حوالة صادرة 205 ريال شاملة، رسوم 5 ريال',
+        'Outgoing transfer 205 SAR inclusive, fee 5 SAR',
+        'حوالة صادرة 205 ريال شاملة الرسوم بالإضافة لرسوم 5 ريال',
+      ];
+
+      for (var i = 0; i < ambiguousCases.length; i++) {
+        final item = extractSms(ambiguousCases[i], 'SyntheticBank', 1700000004000 + i)!;
+        expect(item['amountMinor'], 20500, reason: ambiguousCases[i]);
+        expect(item['feeMinor'], 500, reason: ambiguousCases[i]);
+        expect(item['feeIncluded'], isFalse, reason: ambiguousCases[i]);
+        expect(item['feeAmbiguous'], isTrue, reason: ambiguousCases[i]);
+      }
+    });
+
+    testWidgets('SmsInbox shows 205.75 for VAT-inclusive fee and requires confirmation for ambiguous inclusive text', (tester) async {
+      usePhoneViewport(tester);
+      FlutterSecureStorage.setMockInitialValues({'owner': 'u-fin022'});
+      final detectedPayloads = <Map<String, dynamic>>[];
+
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (o, h) {
+              if (o.path == '/messages/classify') {
+                return h.resolve(
+                  Response(requestOptions: o, statusCode: 200, data: {'kind': 'TRANSFER_OUT'}),
+                );
+              }
+              if (o.path == '/transactions/detected') {
+                detectedPayloads.add(Map<String, dynamic>.from(o.data as Map));
+                return h.resolve(Response(requestOptions: o, statusCode: 200, data: {'id': 'ok'}));
+              }
+              return h.resolve(Response(requestOptions: o, statusCode: 200, data: []));
+            },
+          ),
+        );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [dioProvider.overrideWithValue(dio)],
+          child: const MaterialApp(home: SmsInbox()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. VAT-inclusive fee -> 200.00 + 5.75 = 205.75 (never falsely marked included)
+      await tester.enterText(
+        find.byType(TextField).first,
+        'حوالة 200 ريال ورسوم 5.75 شاملة الضريبة',
+      );
+      await tester.tap(find.text('تحليل الرسالة'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('إجمالي الخصم: 205.75 SAR'), findsOneWidget);
+      expect(find.textContaining('الرسوم مشمولة في إجمالي الرسالة'), findsNothing);
+      await tester.tap(find.text('موافقة • تسجيل مصروف'));
+      await tester.pumpAndSettle();
+      expect(detectedPayloads.length, 1);
+      expect(detectedPayloads.single['amount'], 200.0);
+      expect(detectedPayloads.single['fee'], 5.75);
+
+      // 2. Unqualified inclusive text -> stops for explicit confirmation
+      await tester.enterText(
+        find.byType(TextField).first,
+        'حوالة صادرة 205 ريال شاملة، رسوم 5 ريال',
+      );
+      await tester.tap(find.text('تحليل الرسالة'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('غموض في شمول الرسوم'), findsOneWidget);
+      await tester.tap(find.text('موافقة • تسجيل مصروف'), warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(detectedPayloads.length, 1);
+
+      await tester.tap(find.byType(CheckboxListTile));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('موافقة • تسجيل مصروف'));
+      await tester.pumpAndSettle();
+      expect(detectedPayloads.length, 2);
+    });
+  });
+
   group('FIN-021 — No Saveable Demo Transaction Without Data', () {
     testWidgets('ReviewDetectedTransactionScreen(transaction: null) renders empty state with no save button and zero API calls', (tester) async {
       final calls = <RequestOptions>[];
