@@ -15,3 +15,9 @@ A transfer of SAR 200 with fee 5 against SAR 1,000 yields SAR 795. Editing only 
 ## Finding format
 
 ID, severity, affected commit and file, preconditions, synthetic steps, expected and observed result, impact, owner, verification method and retest verdict. Redact payloads. Report whether evidence was static, in-memory, relational or device-based. Use Pass, Fail, or Blocked per criterion. An unavailable dependency remains Blocked. Do not sign off your own fixes.
+
+## Mandatory Notion documentation via MCP
+
+Read and follow the full Notion protocol in [AGENTS.md](AGENTS.md) at session start and handoff. Use the existing Notion MCP connection. Update [1.8 security](https://app.notion.com/p/446b6c84cab0816d8ccde40541931744) and [1.9 financial accuracy](https://app.notion.com/p/446b6c84cab081d19bc8ec16f013827b) separately when working on each. Verify المسؤول is Claude Code. Do not change 1.10 or implementation owners' statuses.
+
+Automatically log start, material findings, blockers and handoff in Arabic under سجل التنفيذ with your name and task ID. Preserve the original review target SHA separately from the report revision. Include synthetic reproduction, expected/actual behavior, severity, evidence type, verdict and retest owner. Update الدليل and الحالة, then re-fetch and verify. Hold at بانتظار المراجعة on delivery. If disconnected, save pending notes in qa/ and report بانتظار المزامنة. Never expose secrets or live user data.
