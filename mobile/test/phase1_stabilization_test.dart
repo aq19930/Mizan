@@ -4,16 +4,23 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile/core/config/api_config.dart';
 import 'package:mobile/core/date/riyadh_date.dart';
 import 'package:mobile/core/network/dio_client.dart';
 import 'package:mobile/features/bank_parser/presentation/review_detected_transaction_screen.dart';
 import 'package:mobile/features/bank_parser/sms_analysis.dart';
 import 'package:mobile/features/bank_parser/sms_inbox.dart';
+import 'package:mobile/features/budgets/presentation/budget_provider.dart';
 import 'package:mobile/features/commitments/data/models/commitment_model.dart';
 import 'package:mobile/features/commitments/presentation/commitments_provider.dart';
 import 'package:mobile/features/home/data/models/dashboard_model.dart';
 import 'package:mobile/features/home/presentation/dashboard_provider.dart';
 import 'package:mobile/features/home/presentation/home_screen.dart';
+import 'package:mobile/features/insights/data/models/ai_models.dart';
+import 'package:mobile/features/insights/presentation/ai_providers.dart';
+import 'package:mobile/features/insights/presentation/insights_screen.dart';
+import 'package:mobile/features/insights/presentation/widgets/structured_ai_cards.dart';
+import 'package:mobile/features/insights/services/ai_service.dart';
 import 'package:mobile/features/transactions/data/models/transaction_model.dart';
 import 'package:mobile/features/transactions/presentation/add_transaction_screen.dart';
 import 'package:mobile/features/transactions/presentation/transaction_details_screen.dart';
@@ -142,11 +149,21 @@ void main() {
       expect(payloads[1]['referenceNumber'], payloads[0]['referenceNumber']);
       expect(payloads[1]['transactionDate'], payloads[0]['transactionDate']);
 
-      // Now edit the draft amount and advance clock -> MUST allocate fresh reference & date
+      // Now edit the draft amount and advance clock -> FIN-025 warns & asks
+      // for explicit confirmation before allocating a fresh reference & date.
       clock = clock.add(const Duration(minutes: 3));
       await tester.enterText(find.byType(TextField).at(0), '125.00');
       await tester.pump();
+      expect(find.textContaining('already be recorded'), findsOneWidget);
       await tester.tap(find.byType(MizanButton));
+      await tester.pumpAndSettle();
+
+      // Must NOT post silently while unconfirmed
+      expect(payloads.length, 2);
+      expect(find.byType(AlertDialog), findsOneWidget);
+
+      // Only after explicit confirmation does it allocate a fresh reference & date
+      await tester.tap(find.text('Confirm New Save'));
       await tester.pumpAndSettle();
 
       expect(payloads.length, 3);
@@ -790,6 +807,7 @@ void main() {
     test('ignores Arabic and English security-code messages while keeping real purchases', () {
       const blockedCodes = <String>[
         'Your security code is 482913 for purchase SAR 50.00',
+        'Your code is 482913 for purchase SAR 50.00',
         'الرقم السري المؤقت 482913 لعملية شراء 50 ريال',
         'كلمة السر 991204 لعملية شراء 75 ريال',
         'رقم سري 112233 لتحويل مبلغ 100 ريال',
@@ -815,6 +833,374 @@ void main() {
       expect(legit, isNotNull);
       expect(legit!['amountMinor'], 5000);
       expect(legit['kind'], 'PURCHASE');
+    });
+  });
+
+  group('1.17 Stabilization Edge Cases — Legacy 21:00 Dates & Frozen Retry Payload', () {
+    test('CommitmentModel resolves legacy unmarked 21:00 UTC nextDueDate to the next Riyadh day', () {
+      final mar1Legacy = CommitmentModel.fromJson({
+        'id': 'c-legacy-1',
+        'title': 'Legacy March 1 Bill',
+        'nextDueDate': '2027-02-28T21:00:00',
+        'dueDate': '2027-02-28T21:00:00Z',
+      });
+      expect(RiyadhDate.formatIsoDateOnly(mar1Legacy.nextDueDate), '2027-03-01');
+      expect(RiyadhDate.formatIsoDateOnly(mar1Legacy.dueDate), '2027-03-01');
+
+      final jan1Legacy = CommitmentModel.fromJson({
+        'id': 'c-legacy-2',
+        'title': 'Legacy New Year Bill',
+        'nextDueDate': '2027-12-31T21:00:00',
+      });
+      expect(RiyadhDate.formatIsoDateOnly(jan1Legacy.nextDueDate), '2028-01-01');
+
+      final newFormat = CommitmentModel.fromJson({
+        'id': 'c-new-1',
+        'title': 'New Format Bill',
+        'nextDueDate': '2027-03-01T00:00:00',
+      });
+      expect(RiyadhDate.formatIsoDateOnly(newFormat.nextDueDate), '2027-03-01');
+    });
+
+    testWidgets('AddTransactionScreen freezes full POST body on lost-reply retry even if /categories fails later', (tester) async {
+      usePhoneViewport(tester);
+      final postedBodies = <Map<String, dynamic>>[];
+      var failPostOnce = true;
+      var categoriesDown = false;
+
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (o, h) {
+              if (o.path == '/wallets') {
+                return h.resolve(
+                  Response(requestOptions: o, statusCode: 200, data: [{'id': 'w-1'}]),
+                );
+              }
+              if (o.path == '/categories') {
+                if (categoriesDown) {
+                  return h.reject(DioException(requestOptions: o));
+                }
+                return h.resolve(
+                  Response(requestOptions: o, statusCode: 200, data: [{'id': 'c-food', 'key': 'food'}]),
+                );
+              }
+              if (o.path == '/transactions' && o.method == 'POST') {
+                postedBodies.add(Map<String, dynamic>.from(o.data as Map));
+                if (failPostOnce) {
+                  failPostOnce = false;
+                  return h.reject(
+                    DioException(requestOptions: o, type: DioExceptionType.receiveTimeout),
+                  );
+                }
+                return h.resolve(Response(requestOptions: o, statusCode: 201, data: {'id': 'tx-1'}));
+              }
+              return h.resolve(Response(requestOptions: o, statusCode: 200, data: []));
+            },
+          ),
+        );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [dioProvider.overrideWithValue(dio)],
+          child: const MaterialApp(
+            locale: Locale('en'),
+            supportedLocales: [Locale('ar'), Locale('en')],
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            home: AddTransactionScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField).at(0), '120.50');
+      await tester.enterText(find.byType(TextField).at(1), 'Synthetic Shop');
+      final saveBtn = find.text('Save');
+      await tester.ensureVisible(saveBtn);
+      await tester.tap(saveBtn);
+      await tester.pumpAndSettle();
+
+      expect(postedBodies.length, 1);
+      expect(postedBodies.first['categoryId'], 'c-food');
+
+      // Simulate /categories becoming unavailable before retry.
+      categoriesDown = true;
+      await tester.ensureVisible(saveBtn);
+      await tester.tap(saveBtn);
+      await tester.pumpAndSettle();
+
+      expect(postedBodies.length, 2);
+      expect(postedBodies[1], equals(postedBodies[0]));
+    });
+  });
+
+  group('FIN-004 — No Invented Figures Across Insights, Advisor, Incomplete Responses & Budgets', () {
+    (MizanAiService, List<RequestOptions>) makeRefusingAiService() {
+      final sent = <RequestOptions>[];
+      final dio = Dio(BaseOptions(baseUrl: ApiConfig.baseUrl))
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (o, h) {
+              sent.add(o);
+              h.reject(DioException(requestOptions: o));
+            },
+          ),
+        );
+      return (MizanAiService(dio: dio), sent);
+    }
+
+    test('MizanAiService targets /api/analysis/summary (never /api/api/...) and throws on failure', () async {
+      final (service, sent) = makeRefusingAiService();
+
+      await expectLater(service.getAnalysisSummary(), throwsA(isA<DioException>()));
+      expect(sent.single.uri.path, '/api/analysis/summary');
+
+      await expectLater(service.simulateWhatIf('MajorPurchase', 4500), throwsA(isA<DioException>()));
+      expect(sent.last.uri.path, '/api/scenarios/what-if');
+
+      await expectLater(service.calculateLoanScenario(loanAmount: 50000), throwsA(isA<DioException>()));
+      expect(sent.last.uri.path, '/api/scenarios/loan');
+
+      await expectLater(service.optimizeBudget('Balanced'), throwsA(isA<DioException>()));
+      expect(sent.last.uri.path, '/api/analysis/optimize-budget');
+
+      await expectLater(service.sendChatMessage('test'), throwsA(isA<DioException>()));
+      expect(sent.last.uri.path, '/api/ai/chat');
+    });
+
+    test('aiServiceProvider uses shared dioProvider (authenticated client)', () async {
+      final sent = <RequestOptions>[];
+      final dio = Dio(BaseOptions(baseUrl: ApiConfig.baseUrl))
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (o, h) {
+              sent.add(o);
+              h.reject(DioException(requestOptions: o));
+            },
+          ),
+        );
+      final container = ProviderContainer(
+        overrides: [dioProvider.overrideWithValue(dio)],
+      );
+      addTearDown(container.dispose);
+
+      await expectLater(
+        container.read(aiServiceProvider).getAnalysisSummary(),
+        throwsA(isA<DioException>()),
+      );
+      expect(sent.single.uri.path, '/api/analysis/summary');
+    });
+
+    test('incomplete server responses throw FormatException instead of substituting invented numbers', () {
+      expect(() => AnalysisSummaryModel.fromJson({}), throwsFormatException);
+      expect(() => FinancialHealthModel.fromJson({}), throwsFormatException);
+      expect(() => FinancialForecastModel.fromJson({}), throwsFormatException);
+      expect(() => LoanScenarioResultModel.fromJson({}), throwsFormatException);
+      expect(() => WhatIfResultModel.fromJson({}), throwsFormatException);
+      expect(() => BudgetOptimizationModel.fromJson({}), throwsFormatException);
+      expect(() => AIChatMessageModel.fromJson({}), throwsFormatException);
+    });
+
+    test('advisor greeting holds no invented live balance cards and sendMessage records unavailability on error', () async {
+      final (service, _) = makeRefusingAiService();
+      final container = ProviderContainer(
+        overrides: [aiServiceProvider.overrideWithValue(service)],
+      );
+      addTearDown(container.dispose);
+
+      final initial = container.read(aiChatProvider);
+      expect(
+        [for (final m in initial.messages) for (final c in m.cards) c.data],
+        isEmpty,
+      );
+
+      await container.read(aiChatProvider.notifier).sendMessage('How is my budget?', language: 'en');
+      final afterError = container.read(aiChatProvider);
+      expect(afterError.errorMessage, isNotNull);
+      expect(afterError.messages.where((m) => m.role == 'assistant').length, 1); // greeting only, no fake reply
+    });
+
+    testWidgets('InsightsScreen shows explicit unavailable state with zero invented figures on failure', (tester) async {
+      usePhoneViewport(tester);
+      final (service, _) = makeRefusingAiService();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [aiServiceProvider.overrideWithValue(service)],
+          child: const MaterialApp(
+            locale: Locale('en'),
+            supportedLocales: [Locale('ar'), Locale('en')],
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            home: InsightsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('currently unavailable'), findsOneWidget);
+      expect(find.textContaining('78'), findsNothing);
+      expect(find.textContaining('14,500'), findsNothing);
+      expect(find.textContaining('14500'), findsNothing);
+      expect(find.textContaining('6,960.45'), findsNothing);
+      expect(find.textContaining('120 - 165'), findsNothing);
+    });
+
+    testWidgets('StructuredAICardWidget renders unavailable notice instead of fallback numbers on empty data', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('en'),
+          supportedLocales: const [Locale('ar'), Locale('en')],
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: Scaffold(
+            body: StructuredAICardWidget(
+              card: StructuredAICardModel(
+                cardType: 'MoneySummaryCard',
+                titleAr: 'ملخص',
+                titleEn: 'Summary',
+                data: const {},
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.textContaining('unavailable'), findsOneWidget);
+      expect(find.textContaining('5000'), findsNothing);
+      expect(find.textContaining('2700'), findsNothing);
+      expect(find.textContaining('1800'), findsNothing);
+    });
+
+    test('budgetsProvider surfaces errors instead of returning hardcoded mock budgets', () async {
+      final dio = Dio(BaseOptions(baseUrl: ApiConfig.baseUrl))
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (o, h) => h.reject(DioException(requestOptions: o)),
+          ),
+        );
+      final container = ProviderContainer(
+        overrides: [dioProvider.overrideWithValue(dio)],
+      );
+      addTearDown(container.dispose);
+
+      await expectLater(
+        container.read(budgetsProvider.future),
+        throwsA(isA<DioException>()),
+      );
+    });
+  });
+
+  group('FIN-025 — Prevent Editing Unconfirmed Draft & Silent Double Debit', () {
+    testWidgets('changing category after lost reply warns immediately and blocks silent second debit', (tester) async {
+      usePhoneViewport(tester);
+      var balance = 1000.0;
+      var lostReplies = 1;
+      final postedRefs = <String>[];
+
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (o, h) {
+              if (o.path == '/wallets') {
+                return h.resolve(Response(requestOptions: o, statusCode: 200, data: [{'id': 'w-1', 'currentBalance': balance}]));
+              }
+              if (o.path == '/categories') {
+                return h.resolve(Response(requestOptions: o, statusCode: 200, data: [
+                  {'id': 'c-food', 'key': 'food'},
+                  {'id': 'c-transport', 'key': 'transport'},
+                ]));
+              }
+              if (o.path == '/transactions' && o.method == 'POST') {
+                final data = o.data as Map<String, dynamic>;
+                final ref = data['referenceNumber'] as String;
+                if (!postedRefs.contains(ref)) {
+                  postedRefs.add(ref);
+                  balance -= (data['amount'] as num).toDouble();
+                }
+                if (lostReplies > 0) {
+                  lostReplies--;
+                  return h.reject(DioException(requestOptions: o, type: DioExceptionType.receiveTimeout));
+                }
+                return h.resolve(Response(requestOptions: o, statusCode: 200, data: {'id': 'ok'}));
+              }
+              return h.resolve(Response(requestOptions: o, statusCode: 200, data: []));
+            },
+          ),
+        );
+
+      await tester.pumpWidget(
+        wrapInNav(child: const AddTransactionScreen(), dio: dio),
+      );
+      await tester.tap(find.text('OPEN'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField).at(0), '120.50');
+      await tester.enterText(find.byType(TextField).at(1), 'Synthetic Shop');
+      await tester.tap(find.byType(MizanButton));
+      await tester.pumpAndSettle();
+
+      expect(balance, 879.5);
+      expect(postedRefs.length, 1);
+
+      // Tap another category after lost reply -> warning appears immediately
+      await tester.ensureVisible(find.text('Transport'));
+      await tester.tap(find.text('Transport'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('already be recorded'), findsOneWidget);
+
+      // Pressing Save MUST NOT silently debit a second time; must open confirmation AlertDialog
+      await tester.ensureVisible(find.byType(MizanButton));
+      await tester.tap(find.byType(MizanButton));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(balance, 879.5);
+      expect(postedRefs.length, 1);
+
+      // Choosing Review Transactions exits without a second debit
+      await tester.tap(find.text('Review Transactions').last);
+      await tester.pumpAndSettle();
+      expect(balance, 879.5);
+      expect(postedRefs.length, 1);
+      expect(find.byType(AddTransactionScreen), findsNothing);
+    });
+  });
+
+  group('FIN-022 Combined VAT & Fee Inclusive Wording', () {
+    test('decomposes 205 including VAT and fee 5 to 200 + 5 = 205 (AR & EN)', () {
+      const combinedInclusiveCases = <String>[
+        'حوالة صادرة بمبلغ 205 ريال شاملة الضريبة والرسوم 5 ريال',
+        'حوالة صادرة بمبلغ 205 ريال شاملة ضريبة القيمة المضافة والرسوم 5 ريال',
+        'حوالة صادرة بمبلغ 205 ريال شاملة الرسوم والضريبة 5 ريال',
+        'Outgoing transfer SAR 205.00 including VAT and fee SAR 5.00',
+        'Outgoing transfer SAR 205.00 including fee and VAT SAR 5.00',
+        'Outgoing transfer SAR 205.00 incl. tax & transfer fee SAR 5.00',
+      ];
+
+      for (var i = 0; i < combinedInclusiveCases.length; i++) {
+        final item = extractSms(combinedInclusiveCases[i], 'SyntheticBank', 1700000010000 + i)!;
+        expect(item['amountMinor'], 20000, reason: combinedInclusiveCases[i]);
+        expect(item['feeMinor'], 500, reason: combinedInclusiveCases[i]);
+        expect(item['totalDebitMinor'], 20500, reason: combinedInclusiveCases[i]);
+        expect(item['feeIncluded'], isTrue, reason: combinedInclusiveCases[i]);
+        expect(item['feeAmbiguous'], isFalse, reason: combinedInclusiveCases[i]);
+      }
+    });
+
+    test('keeps 200 + 5 = 205 additive when combined VAT and fee wording is negated (AR & EN)', () {
+      const combinedNegatedCases = <String>[
+        'حوالة صادرة بمبلغ 200 ريال غير شاملة الضريبة والرسوم 5 ريال',
+        'Outgoing transfer SAR 200.00 excluding VAT and fee SAR 5.00',
+        'Outgoing transfer SAR 200.00 not including VAT and fee SAR 5.00',
+      ];
+
+      for (var i = 0; i < combinedNegatedCases.length; i++) {
+        final item = extractSms(combinedNegatedCases[i], 'SyntheticBank', 1700000011000 + i)!;
+        expect(item['amountMinor'], 20000, reason: combinedNegatedCases[i]);
+        expect(item['feeMinor'], 500, reason: combinedNegatedCases[i]);
+        expect(item['totalDebitMinor'], 20500, reason: combinedNegatedCases[i]);
+        expect(item['feeIncluded'], isFalse, reason: combinedNegatedCases[i]);
+        expect(item['feeAmbiguous'], isFalse, reason: combinedNegatedCases[i]);
+      }
     });
   });
 }

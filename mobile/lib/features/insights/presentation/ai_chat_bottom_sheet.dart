@@ -206,6 +206,36 @@ class _MizanAiChatBottomSheetState extends ConsumerState<MizanAiChatBottomSheet>
               ),
             ),
 
+          if (chatState.errorMessage != null)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: AppColors.dangerRed.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: AppColors.dangerRed.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.cloud_off_outlined, color: AppColors.dangerRed, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      chatState.errorMessage!,
+                      style: const TextStyle(
+                        color: AppColors.dangerRed,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
           // Input field
           Container(
             padding: EdgeInsets.only(
@@ -478,8 +508,8 @@ class _MizanAiChatBottomSheetState extends ConsumerState<MizanAiChatBottomSheet>
               Navigator.pop(ctx);
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
-                  content: Text('تم تطبيق الخطة وتحديث أهداف الميزانية بنجاح!'),
-                  backgroundColor: AppColors.primaryDeepGreen,
+                  content: Text('تطبيق خطط الميزانية التلقائي عبر الخادم غير متاح حالياً.'),
+                  backgroundColor: Colors.orange,
                 ),
               );
             },

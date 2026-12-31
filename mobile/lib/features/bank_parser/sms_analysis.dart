@@ -52,7 +52,7 @@ Map<String, dynamic>? extractSms(String raw, String sender, int time) {
         .replaceAll('۰۱۲۳۴۵۶۷۸۹'[i], '$i');
   }
   if (RegExp(
-    r'رمز|كود|تحقق|مرور|الرقم\s+السري|رقم\s+سري|كلمة\s+السر|كلمه\s+السر|رقم\s+التحقق|رقم\s+التفعيل|سري\s+مؤقت|لا\s+تشارك|لا\s+تفصح|عدم\s+مشارك|otp|password|pass\s*code|security\s*code|secret\s*(?:code|number)|auth(?:entication)?\s*code|confirmation\s*code|access\s*code|login\s*code|temporary\s*(?:code|pin|password)|verification|one.time|\bpin\b|\b(?:cvv|cvc)\b|do\s+not\s+share|declin|failed|reject|مرفوض|رفض|فشل|لم تتم|لم يتم|not paid|unsuccessful|تعذر|عرض خاص|اشتر الآن|offer|usd|eur|aed',
+    r'رمز|كود|تحقق|مرور|الرقم\s+السري|رقم\s+سري|كلمة\s+السر|كلمه\s+السر|رقم\s+التحقق|رقم\s+التفعيل|سري\s+مؤقت|لا\s+تشارك|لا\s+تفصح|عدم\s+مشارك|otp|password|pass\s*code|security\s*code|secret\s*(?:code|number)|auth(?:entication)?\s*code|confirmation\s*code|access\s*code|login\s*code|temporary\s*(?:code|pin|password)|\byour\s+code\b|\b(?:use\s+)?code\s*(?:is|:)\s*\d{4,8}\b|verification|one.time|\bpin\b|\b(?:cvv|cvc)\b|do\s+not\s+share|declin|failed|reject|مرفوض|رفض|فشل|لم تتم|لم يتم|not paid|unsuccessful|تعذر|عرض خاص|اشتر الآن|offer|usd|eur|aed',
   ).hasMatch(text)) {
     return null;
   }
@@ -65,9 +65,12 @@ Map<String, dynamic>? extractSms(String raw, String sender, int time) {
   if (allMoneyMatches.isEmpty) return null;
 
   // Detect explicit fee clauses (e.g. "رسوم 5.75 ريال", "fee: SAR 5.75",
-  // "including fee 5") only when a distinct principal amount also exists.
+  // "including fee 5", "الرسوم والضريبة 5 ريال", "fee and VAT SAR 5.00") only
+  // when a distinct principal amount also exists.
   final feePattern = RegExp(
-    '(?:الرسوم|رسوم(?:\\s+التحويل|\\s+العملية)?|عمولة|fees?|charges?)\\s*:?\\s*(?:$currency\\s*:?\\s*)?$number(?:\\s*$currency)?',
+    '(?:الرسوم|رسوم(?:\\s+التحويل|\\s+العملية)?|العمولة|عمولة|fees?|charges?)'
+    '(?:\\s+(?:و\\s*(?:الضريب[ةه]|ضريب[ةه](?:\\s+القيم[ةه]\\s+المضاف[ةه])?)|(?:and|&)\\s+(?:the\\s+)?(?:vat|tax|value\\s+added\\s+tax)))?'
+    '\\s*:?\\s*(?:$currency\\s*:?\\s*)?$number(?:\\s*$currency)?',
   );
   final feeMatches = feePattern.allMatches(text).toList();
   int feeMinor = 0;
@@ -102,9 +105,44 @@ Map<String, dynamic>? extractSms(String raw, String sender, int time) {
 
   int amountMinor = statedAmountMinor;
   if (feeMinor > 0) {
-    // Strip VAT/tax inclusion or exclusion modifiers first (FIN-022) so wording
-    // such as "شاملة الضريبة" or "including VAT" on the fee is never mistaken
-    // for the principal amount including the fee.
+    const feeNoun =
+        r'(?:الرسوم|رسوم(?:\s+التحويل|\s+العملية)?|العمولة|عمولة|(?:a\s+|the\s+)?(?:transfer\s+|service\s+|transaction\s+)?(?:fees?|charges?))';
+    const taxNoun =
+        r'(?:(?:\d{1,2}(?:\.\d{1,2})?\s*%\s+)?(?:الضريب[ةه]|ضريب[ةه](?:\s+القيم[ةه]\s+المضاف[ةه])?|القيم[ةه]\s+المضاف[ةه])|(?:the\s+)?(?:\d{1,2}(?:\.\d{1,2})?\s*%\s+)?(?:vat|tax|value\s+added\s+tax)\b)';
+    final optionalFeeValue =
+        '(?:\\s*:?\\s*(?:$currency\\s*:?\\s*)?$number(?:\\s*$currency)?)?';
+
+    // Handle combined VAT + fee clauses BEFORE stripping standalone VAT
+    // modifiers so wording like "شاملة الضريبة والرسوم 5 ريال" or
+    // "including VAT and fee SAR 5.00" keeps the inclusive cue bound to the
+    // fee (FIN-022), while negated combined wording stays additive.
+    final combinedNegatedTaxAndFee = RegExp(
+      '(?:غير\\s+(?:شامل[ةًًا]?|مشمول[ةًًا]?|متضمن[ةًًا]?)|لا\\s+(?:يشمل|تشمل|يتضمن|تتضمن)|باستثناء|دون|بدون)\\s+(?:$taxNoun\\s+و\\s*$feeNoun|$feeNoun\\s+و\\s*$taxNoun)'
+      '|'
+      "(?:\\bnot\\s+includ(?:ing|ed|es)\\b|\\bdoes\\s+not\\s+include\\b|\\bdoesn'?t\\s+include\\b|\\bnot\\s+inclusive(?:\\s+of)?\\b|\\bexclud(?:ing|ed|es)\\b|\\bexcl\\.?|\\bwithout\\b)\\s+(?:$taxNoun\\s+(?:and|&)\\s+$feeNoun|$feeNoun\\s+(?:and|&)\\s+$taxNoun)",
+    );
+    final hasCombinedNegatedTaxAndFee = combinedNegatedTaxAndFee.hasMatch(text);
+    final textAfterCombinedNegated = text.replaceAll(
+      combinedNegatedTaxAndFee,
+      ' ',
+    );
+
+    final combinedInclusiveTaxAndFee = RegExp(
+      '(?:شامل[ةًًا]?|مشمول[ةًًا]?|متضمن[ةًًا]?|بما\\s+في(?:ها|ه)|من\\s+ضمن(?:ها|ه))\\s+(?:$taxNoun\\s+و\\s*$feeNoun|$feeNoun\\s+و\\s*$taxNoun)'
+      '|'
+      '(?:\\binclud(?:ing|ed|es)\\b|\\bincl\\.?|\\binclusive\\s+of\\b)\\s+(?:$taxNoun\\s+(?:and|&)\\s+$feeNoun|$feeNoun\\s+(?:and|&)\\s+$taxNoun)',
+    );
+    final hasCombinedInclusiveTaxAndFee = combinedInclusiveTaxAndFee.hasMatch(
+      textAfterCombinedNegated,
+    );
+    final textAfterCombined = textAfterCombinedNegated.replaceAll(
+      combinedInclusiveTaxAndFee,
+      ' ',
+    );
+
+    // Strip standalone VAT/tax inclusion or exclusion modifiers (FIN-022) so
+    // wording such as "شاملة الضريبة" or "including VAT" on the fee is never
+    // mistaken for the principal amount including the fee.
     final taxModifierClause = RegExp(
       r'(?:(?:غير|بدون|دون|باستثناء)\s+|لا\s+(?:يشمل|تشمل|يتضمن|تتضمن)\s+)?'
       r'(?:شامل[ةًًا]?|مشمول[ةًًا]?|متضمن[ةًًا]?|بما\s+في(?:ها|ه))\s+'
@@ -116,12 +154,10 @@ Map<String, dynamic>? extractSms(String raw, String sender, int time) {
       r'|'
       r'\b(?:vat|tax)\s+(?:\d{1,2}(?:\.\d{1,2})?\s*%\s+)?(?:not\s+)?(?:inclusive|included|incl\.?|excluded|excl\.?)\b',
     );
-    final textWithoutTaxModifiers = text.replaceAll(taxModifierClause, ' ');
-
-    const feeNoun =
-        r'(?:الرسوم|رسوم(?:\s+التحويل|\s+العملية)?|العمولة|عمولة|(?:a\s+|the\s+)?(?:transfer\s+|service\s+|transaction\s+)?(?:fees?|charges?))';
-    final optionalFeeValue =
-        '(?:\\s*:?\\s*(?:$currency\\s*:?\\s*)?$number(?:\\s*$currency)?)?';
+    final textWithoutTaxModifiers = textAfterCombined.replaceAll(
+      taxModifierClause,
+      ' ',
+    );
 
     // Detect and strip explicit fee negation or additive wording (FIN-022)
     // before checking for fee-inclusive phrasing so negated text such as
@@ -137,9 +173,10 @@ Map<String, dynamic>? extractSms(String raw, String sender, int time) {
       '|'
       'إضاف[ةي]|اضاف[ةي]|زائد|بالإضافة|بالاضافة|\\bplus\\b|\\+\\s*$feeNoun',
     );
-    final hasExplicitAdditiveOrNegated = feeAdditiveOrNegatedClause.hasMatch(
-      textWithoutTaxModifiers,
-    );
+    final hasExplicitAdditiveOrNegated = hasCombinedNegatedTaxAndFee ||
+        feeAdditiveOrNegatedClause.hasMatch(
+          textWithoutTaxModifiers,
+        );
     final textWithoutNegatedFee = textWithoutTaxModifiers.replaceAll(
       feeAdditiveOrNegatedClause,
       ' ',
@@ -156,9 +193,10 @@ Map<String, dynamic>? extractSms(String raw, String sender, int time) {
       '|'
       '$feeNoun$optionalFeeValue\\s+(?:is\\s+|are\\s+)?(?:included|inclusive|incl\\.?)(?![a-z])',
     );
-    final hasExplicitFeeInclusive = feeInclusiveClause.hasMatch(
-      textWithoutNegatedFee,
-    );
+    final hasExplicitFeeInclusive = hasCombinedInclusiveTaxAndFee ||
+        feeInclusiveClause.hasMatch(
+          textWithoutNegatedFee,
+        );
 
     // Any remaining unqualified inclusive keyword (not bound to VAT/tax and
     // not clearly bound to the fee) is treated as ambiguous and stops for

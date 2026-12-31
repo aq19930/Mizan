@@ -40,6 +40,27 @@ class StructuredAICardWidget extends StatelessWidget {
     }
   }
 
+  String _cardTitle(bool isArabic) {
+    final preferred = isArabic ? card.titleAr : card.titleEn;
+    if (preferred.trim().isNotEmpty) return preferred;
+    final fallback = isArabic ? card.titleEn : card.titleAr;
+    return fallback.trim().isNotEmpty
+        ? fallback
+        : (isArabic ? 'بطاقة تحليل مالي' : 'Financial Analysis Card');
+  }
+
+  Widget _unavailableNotice(bool isDark, bool isArabic) {
+    return Text(
+      isArabic
+          ? 'بيانات هذه البطاقة غير مكتملة أو غير متاحة حالياً.'
+          : 'Card details are incomplete or currently unavailable.',
+      style: TextStyle(
+        fontSize: 12,
+        color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
+      ),
+    );
+  }
+
   Widget _buildCardContainer({
     required BuildContext context,
     required bool isDark,
@@ -102,58 +123,73 @@ class StructuredAICardWidget extends StatelessWidget {
   }
 
   Widget _buildLoanScenarioCard(BuildContext context, bool isDark, bool isArabic) {
-    final loanAmt = card.data['loanAmount'] ?? 50000;
-    final installment = card.data['monthlyInstallment'] ?? 1450;
-    final existingCommitments = card.data['existingCommitments'] ?? 2000;
-    final newTotalCommitments = card.data['newTotalCommitments'] ?? 3450;
-    final dti = card.data['commitmentRatioAfter'] ?? 49.6;
-    final rating = isArabic ? (card.data['ratingAr'] ?? 'ضغط مالي مرتفع') : (card.data['ratingEn'] ?? 'High Pressure');
+    final loanAmt = card.data['loanAmount'];
+    final installment = card.data['monthlyInstallment'];
+    final existingCommitments = card.data['existingCommitments'];
+    final newTotalCommitments = card.data['newTotalCommitments'];
+    final dti = card.data['commitmentRatioAfter'];
+    final rating = isArabic
+        ? (card.data['ratingAr'] ?? card.data['ratingEn'])
+        : (card.data['ratingEn'] ?? card.data['ratingAr']);
+
+    final rows = <Widget>[
+      if (loanAmt != null)
+        _rowItem(isArabic ? 'مبلغ التمويل' : 'Loan Amount', '$loanAmt ر.س', isDark),
+      if (installment != null)
+        _rowItem(isArabic ? 'القسط الشهري' : 'Monthly Installment', '$installment ر.س', isDark, isHighlight: true),
+      if (existingCommitments != null)
+        _rowItem(isArabic ? 'الالتزامات الحالية' : 'Current Commitments', '$existingCommitments ر.س', isDark),
+      if (newTotalCommitments != null)
+        _rowItem(isArabic ? 'بعد إضافة القرض' : 'After Loan', '$newTotalCommitments ر.س', isDark),
+      if (dti != null)
+        _rowItem(isArabic ? 'نسبة الالتزامات (DTI)' : 'Commitment Ratio', '$dti%', isDark),
+    ];
 
     return _buildCardContainer(
       context: context,
       isDark: isDark,
       icon: Icons.account_balance,
-      title: isArabic ? card.titleAr : card.titleEn,
+      title: _cardTitle(isArabic),
       borderColor: Colors.amber.shade700.withValues(alpha: 0.4),
-      content: Column(
-        children: [
-          _rowItem(isArabic ? 'مبلغ التمويل' : 'Loan Amount', '$loanAmt ر.س', isDark),
-          _rowItem(isArabic ? 'القسط الشهري' : 'Monthly Installment', '$installment ر.س', isDark, isHighlight: true),
-          _rowItem(isArabic ? 'الالتزامات الحالية' : 'Current Commitments', '$existingCommitments ر.س', isDark),
-          _rowItem(isArabic ? 'بعد إضافة القرض' : 'After Loan', '$newTotalCommitments ر.س', isDark),
-          _rowItem(isArabic ? 'نسبة الالتزامات (DTI)' : 'Commitment Ratio', '$dti%', isDark),
-          const SizedBox(height: 6),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                isArabic ? 'التقييم المالي للأثر:' : 'Impact Rating:',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Colors.amber.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.amber.shade700, width: 1),
-                ),
-                child: Text(
-                  '$rating',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.bold,
-                    color: isDark ? Colors.amber.shade300 : Colors.amber.shade900,
+      content: rows.isEmpty && rating == null
+          ? _unavailableNotice(isDark, isArabic)
+          : Column(
+              children: [
+                ...rows,
+                if (rating != null && rating.toString().trim().isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        isArabic ? 'التقييم المالي للأثر:' : 'Impact Rating:',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: Colors.amber.shade700, width: 1),
+                        ),
+                        child: Text(
+                          '$rating',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold,
+                            color: isDark ? Colors.amber.shade300 : Colors.amber.shade900,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+                ],
+              ],
+            ),
       actions: [
         OutlinedButton(
           style: OutlinedButton.styleFrom(
@@ -184,59 +220,75 @@ class StructuredAICardWidget extends StatelessWidget {
   }
 
   Widget _buildPurchaseScenarioCard(BuildContext context, bool isDark, bool isArabic) {
-    final item = card.data['itemName'] ?? (isArabic ? 'السلعة' : 'Item');
-    final amount = card.data['purchaseAmount'] ?? 5000;
-    final availBefore = card.data['availableBefore'] ?? 6000;
-    final availAfter = card.data['availableAfter'] ?? 1000;
-    final currDaily = card.data['currentDailySpend'] ?? 170;
-    final newDaily = card.data['newDailySpend'] ?? 82;
-    final rating = isArabic ? (card.data['feasibilityRatingAr'] ?? 'قابل للإدارة') : (card.data['feasibilityRatingEn'] ?? 'Manageable');
+    final item = card.data['itemName'];
+    final amount = card.data['purchaseAmount'];
+    final availBefore = card.data['availableBefore'];
+    final availAfter = card.data['availableAfter'];
+    final currDaily = card.data['currentDailySpend'];
+    final newDaily = card.data['newDailySpend'];
+    final rating = isArabic
+        ? (card.data['feasibilityRatingAr'] ?? card.data['feasibilityRatingEn'])
+        : (card.data['feasibilityRatingEn'] ?? card.data['feasibilityRatingAr']);
+
+    final rows = <Widget>[
+      if (item != null && item.toString().trim().isNotEmpty)
+        _rowItem(isArabic ? 'السلعة / الغرض' : 'Item / Purpose', item.toString(), isDark),
+      if (amount != null)
+        _rowItem(isArabic ? 'قيمة الشراء' : 'Purchase Price', '$amount ر.س', isDark),
+      if (availBefore != null)
+        _rowItem(isArabic ? 'المتاح قبل الشراء' : 'Available Before', '$availBefore ر.س', isDark),
+      if (availAfter != null)
+        _rowItem(isArabic ? 'المتاح بعد الشراء' : 'Available After', '$availAfter ر.س', isDark, isHighlight: true),
+      if (currDaily != null)
+        _rowItem(isArabic ? 'سقف الصرف اليومي الحالي' : 'Current Daily Pace', '$currDaily ر.س/يوم', isDark),
+      if (newDaily != null)
+        _rowItem(isArabic ? 'سقف الصرف اليومي الجديد' : 'New Daily Pace', '$newDaily ر.س/يوم', isDark),
+    ];
 
     return _buildCardContainer(
       context: context,
       isDark: isDark,
       icon: Icons.shopping_bag_outlined,
-      title: isArabic ? card.titleAr : card.titleEn,
-      content: Column(
-        children: [
-          _rowItem(isArabic ? 'السلعة / الغرض' : 'Item / Purpose', item.toString(), isDark),
-          _rowItem(isArabic ? 'قيمة الشراء' : 'Purchase Price', '$amount ر.س', isDark),
-          _rowItem(isArabic ? 'المتاح قبل الشراء' : 'Available Before', '$availBefore ر.س', isDark),
-          _rowItem(isArabic ? 'المتاح بعد الشراء' : 'Available After', '$availAfter ر.س', isDark, isHighlight: true),
-          _rowItem(isArabic ? 'سقف الصرف اليومي الحالي' : 'Current Daily Pace', '$currDaily ر.س/يوم', isDark),
-          _rowItem(isArabic ? 'سقف الصرف اليومي الجديد' : 'New Daily Pace', '$newDaily ر.س/يوم', isDark),
-          const SizedBox(height: 6),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                isArabic ? 'تقييم إمكانية الشراء:' : 'Feasibility Rating:',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: AppColors.primaryDeepGreen.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: AppColors.primaryDeepGreen, width: 1),
-                ),
-                child: Text(
-                  '$rating',
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.primaryDeepGreen,
+      title: _cardTitle(isArabic),
+      content: rows.isEmpty && rating == null
+          ? _unavailableNotice(isDark, isArabic)
+          : Column(
+              children: [
+                ...rows,
+                if (rating != null && rating.toString().trim().isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        isArabic ? 'تقييم إمكانية الشراء:' : 'Feasibility Rating:',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: isDark ? AppColors.darkTextSecondary : AppColors.lightTextSecondary,
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: AppColors.primaryDeepGreen.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppColors.primaryDeepGreen, width: 1),
+                        ),
+                        child: Text(
+                          '$rating',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold,
+                            color: AppColors.primaryDeepGreen,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+                ],
+              ],
+            ),
       actions: [
         OutlinedButton(
           style: OutlinedButton.styleFrom(
@@ -255,22 +307,27 @@ class StructuredAICardWidget extends StatelessWidget {
   }
 
   Widget _buildCommitmentCard(BuildContext context, bool isDark, bool isArabic) {
-    final total = card.data['totalAmount'] ?? 1726;
-    final count = card.data['count'] ?? 3;
-    final avail = card.data['availableAfter'] ?? 3500;
+    final total = card.data['totalAmount'];
+    final count = card.data['count'];
+    final avail = card.data['availableAfter'];
+
+    final rows = <Widget>[
+      if (count != null)
+        _rowItem(isArabic ? 'عدد الالتزامات المتبقية' : 'Remaining Count', '$count', isDark),
+      if (total != null)
+        _rowItem(isArabic ? 'إجمالي المبالغ المستحقة' : 'Total Obligations', '$total ر.س', isDark, isHighlight: true),
+      if (avail != null)
+        _rowItem(isArabic ? 'السيولة المتاحة بعد الحجز' : 'Liquidity After', '$avail ر.س', isDark),
+    ];
 
     return _buildCardContainer(
       context: context,
       isDark: isDark,
       icon: Icons.assignment_outlined,
-      title: isArabic ? card.titleAr : card.titleEn,
-      content: Column(
-        children: [
-          _rowItem(isArabic ? 'عدد الالتزامات المتبقية' : 'Remaining Count', '$count', isDark),
-          _rowItem(isArabic ? 'إجمالي المبالغ المستحقة' : 'Total Obligations', '$total ر.س', isDark, isHighlight: true),
-          _rowItem(isArabic ? 'السيولة المتاحة بعد الحجز' : 'Liquidity After', '$avail ر.س', isDark),
-        ],
-      ),
+      title: _cardTitle(isArabic),
+      content: rows.isEmpty
+          ? _unavailableNotice(isDark, isArabic)
+          : Column(children: rows),
       actions: [
         ElevatedButton(
           style: ElevatedButton.styleFrom(
@@ -287,110 +344,115 @@ class StructuredAICardWidget extends StatelessWidget {
   }
 
   Widget _buildBudgetPlanCard(BuildContext context, bool isDark, bool isArabic) {
-    final income = card.data['income'] ?? 6960;
-    final commitments = card.data['commitments'] ?? 1671;
-    final savings = card.data['savings'] ?? card.data['monthlySavings'] ?? 1000;
-    final emergency = card.data['emergency'] ?? card.data['reserveBuffer'] ?? 500;
-    final avail = card.data['availableToSpend'] ?? 3789;
-    final daily = card.data['safeDailySpend'] ?? card.data['dailyLimit'] ?? 126;
+    final income = card.data['income'] ?? card.data['salary'];
+    final commitments = card.data['commitments'] ?? card.data['commitmentsTotal'];
+    final savings = card.data['savings'] ?? card.data['monthlySavings'] ?? card.data['savingsAmount'];
+    final emergency = card.data['emergency'] ?? card.data['reserveBuffer'];
+    final avail = card.data['availableToSpend'] ?? card.data['discretionarySpending'];
+    final daily = card.data['safeDailySpend'] ?? card.data['dailyLimit'];
+
+    final rows = <Widget>[
+      if (income != null)
+        _rowItem(isArabic ? 'الدخل الشهري' : 'Monthly Income', '$income ر.س', isDark),
+      if (commitments != null)
+        _rowItem(isArabic ? 'حجز الالتزامات' : 'Ring-fenced Commitments', '$commitments ر.س', isDark),
+      if (savings != null)
+        _rowItem(isArabic ? 'ادخار شهري مستهدف' : 'Target Savings', '$savings ر.س', isDark),
+      if (emergency != null)
+        _rowItem(isArabic ? 'صندوق الطوارئ' : 'Emergency Buffer', '$emergency ر.س', isDark),
+      if (avail != null)
+        _rowItem(isArabic ? 'المتاح للصرف' : 'Available to Spend', '$avail ر.س', isDark, isHighlight: true),
+      if (daily != null)
+        _rowItem(isArabic ? 'سقف الصرف اليومي الآمن' : 'Safe Daily Pace', '$daily ر.س/يومي', isDark),
+    ];
 
     return _buildCardContainer(
       context: context,
       isDark: isDark,
       icon: Icons.calendar_today_outlined,
-      title: isArabic ? card.titleAr : card.titleEn,
-      content: Column(
-        children: [
-          _rowItem(isArabic ? 'الدخل الشهري' : 'Monthly Income', '$income ر.س', isDark),
-          _rowItem(isArabic ? 'حجز الالتزامات' : 'Ring-fenced Commitments', '$commitments ر.س', isDark),
-          _rowItem(isArabic ? 'ادخار شهري مستهدف' : 'Target Savings', '$savings ر.س', isDark),
-          _rowItem(isArabic ? 'صندوق الطوارئ' : 'Emergency Buffer', '$emergency ر.س', isDark),
-          _rowItem(isArabic ? 'المتاح للصرف' : 'Available to Spend', '$avail ر.س', isDark, isHighlight: true),
-          _rowItem(isArabic ? 'سقف الصرف اليومي الآمن' : 'Safe Daily Pace', '$daily ر.س/يومي', isDark),
-        ],
-      ),
-      actions: [
-        ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.primaryDeepGreen,
-            foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          ),
-          onPressed: () {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text(isArabic ? 'تم اعتماد وتطبيق الخطة المالية بنجاح!' : 'Financial plan applied successfully!'),
-                backgroundColor: AppColors.primaryDeepGreen,
-              ),
-            );
-          },
-          child: Text(isArabic ? 'اعتماد الخطة' : 'Apply Plan', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-        ),
-      ],
+      title: _cardTitle(isArabic),
+      content: rows.isEmpty
+          ? _unavailableNotice(isDark, isArabic)
+          : Column(children: rows),
     );
   }
 
   Widget _buildForecastCard(BuildContext context, bool isDark, bool isArabic) {
-    final low = card.data['low'] ?? 3200;
-    final exp = card.data['expected'] ?? 3650;
-    final high = card.data['high'] ?? 4050;
-    final conf = card.data['confidence'] ?? 78;
+    final low = card.data['low'];
+    final exp = card.data['expected'];
+    final high = card.data['high'];
+    final conf = card.data['confidence'] ?? card.data['confidencePercent'];
+
+    final rows = <Widget>[
+      if (low != null)
+        _rowItem(isArabic ? 'الحد الأدنى' : 'Low Bound', '$low ر.س', isDark),
+      if (exp != null)
+        _rowItem(isArabic ? 'الرصيد المتوقع' : 'Expected Balance', '$exp ر.س', isDark, isHighlight: true),
+      if (high != null)
+        _rowItem(isArabic ? 'الحد الأعلى' : 'High Bound', '$high ر.س', isDark),
+      if (conf != null)
+        _rowItem(isArabic ? 'نسبة الثقة' : 'Confidence Level', '$conf%', isDark),
+    ];
 
     return _buildCardContainer(
       context: context,
       isDark: isDark,
       icon: Icons.trending_up,
-      title: isArabic ? card.titleAr : card.titleEn,
-      content: Column(
-        children: [
-          _rowItem(isArabic ? 'الحد الأدنى' : 'Low Bound', '$low ر.س', isDark),
-          _rowItem(isArabic ? 'الرصيد المتوقع' : 'Expected Balance', '$exp ر.س', isDark, isHighlight: true),
-          _rowItem(isArabic ? 'الحد الأعلى' : 'High Bound', '$high ر.س', isDark),
-          _rowItem(isArabic ? 'نسبة الثقة' : 'Confidence Level', '$conf%', isDark),
-        ],
-      ),
+      title: _cardTitle(isArabic),
+      content: rows.isEmpty
+          ? _unavailableNotice(isDark, isArabic)
+          : Column(children: rows),
     );
   }
 
   Widget _buildRiskCard(BuildContext context, bool isDark, bool isArabic) {
-    final dti = card.data['newDti'] ?? '49.6%';
-    final safe = card.data['safeThreshold'] ?? '33%';
-    final rating = card.data['riskLevel'] ?? card.data['rating'] ?? (isArabic ? 'ضغط مرتفع' : 'High Pressure');
+    final dti = card.data['newDti'] ?? card.data['projectedDti'];
+    final safe = card.data['safeThreshold'] ?? card.data['recommendedMax'];
+    final rating = card.data['riskLevel'] ?? card.data['rating'];
+
+    final rows = <Widget>[
+      if (dti != null)
+        _rowItem(isArabic ? 'نسبة الالتزامات' : 'Commitment Ratio', '$dti', isDark),
+      if (safe != null)
+        _rowItem(isArabic ? 'الحد الآمن الموصى به' : 'Safe Benchmark', '$safe', isDark),
+      if (rating != null)
+        _rowItem(isArabic ? 'مستوى الضغط المالي' : 'Pressure Rating', '$rating', isDark, isHighlight: true),
+    ];
 
     return _buildCardContainer(
       context: context,
       isDark: isDark,
       icon: Icons.shield_outlined,
-      title: isArabic ? card.titleAr : card.titleEn,
+      title: _cardTitle(isArabic),
       borderColor: Colors.orange.shade700.withValues(alpha: 0.35),
-      content: Column(
-        children: [
-          _rowItem(isArabic ? 'نسبة الالتزامات' : 'Commitment Ratio', '$dti', isDark),
-          _rowItem(isArabic ? 'الحد الآمن الموصى به' : 'Safe Benchmark', '$safe', isDark),
-          _rowItem(isArabic ? 'مستوى الضغط المالي' : 'Pressure Rating', '$rating', isDark, isHighlight: true),
-        ],
-      ),
+      content: rows.isEmpty
+          ? _unavailableNotice(isDark, isArabic)
+          : Column(children: rows),
     );
   }
 
   Widget _buildMoneySummaryCard(BuildContext context, bool isDark, bool isArabic) {
-    final balance = card.data['currentBalance'] ?? 5000;
-    final available = card.data['availableToSpend'] ?? 2700;
-    final commitments = card.data['commitments'] ?? card.data['reservedCommitments'] ?? 1800;
+    final balance = card.data['currentBalance'];
+    final available = card.data['availableToSpend'];
+    final commitments = card.data['commitments'] ?? card.data['reservedCommitments'];
+
+    final rows = <Widget>[
+      if (balance != null)
+        _rowItem(isArabic ? 'الرصيد الحالي' : 'Current Balance', '$balance ر.س', isDark),
+      if (commitments != null)
+        _rowItem(isArabic ? 'الالتزامات المحجوزة' : 'Reserved Commitments', '$commitments ر.س', isDark),
+      if (available != null)
+        _rowItem(isArabic ? 'المتاح للصرف' : 'Available to Spend', '$available ر.س', isDark, isHighlight: true),
+    ];
 
     return _buildCardContainer(
       context: context,
       isDark: isDark,
       icon: Icons.account_balance_wallet_outlined,
-      title: isArabic ? card.titleAr : card.titleEn,
-      content: Column(
-        children: [
-          _rowItem(isArabic ? 'الرصيد الحالي' : 'Current Balance', '$balance ر.س', isDark),
-          _rowItem(isArabic ? 'الالتزامات المحجوزة' : 'Reserved Commitments', '$commitments ر.س', isDark),
-          _rowItem(isArabic ? 'المتاح للصرف' : 'Available to Spend', '$available ر.س', isDark, isHighlight: true),
-        ],
-      ),
+      title: _cardTitle(isArabic),
+      content: rows.isEmpty
+          ? _unavailableNotice(isDark, isArabic)
+          : Column(children: rows),
     );
   }
 
