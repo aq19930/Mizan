@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mobile/l10n/app_localizations.dart';
+import '../../../core/money/sar_money.dart';
 import '../../../core/routing/app_router.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/widgets/mizan_app_bar.dart';
@@ -76,12 +77,11 @@ class _CommitmentsScreenState extends ConsumerState<CommitmentsScreen> with Sing
             ),
           ),
           data: (commitments) {
-            final now = DateTime.now();
-            final totalMonthly = commitments
+            final totalMonthlyMinor = commitments
                 .where((c) => c.status == 'Active' && c.frequency == 'Monthly')
-                .fold<double>(0.0, (sum, c) => sum + c.amount);
+                .fold<int>(0, (sum, c) => SarMoney.add(sum, SarMoney.parseMinorOrZero(c.amount)));
 
-            final upcoming = commitments.where((c) => !c.isPaid && c.nextDueDate.isAfter(now.subtract(const Duration(days: 1)))).toList();
+            final upcoming = commitments.where((c) => !c.isPaid && !c.isOverdue).toList();
             final dueSoon = commitments.where((c) => c.isDueSoon).toList();
             final overdue = commitments.where((c) => c.isOverdue).toList();
             final paid = commitments.where((c) => c.isPaid).toList();
@@ -125,7 +125,7 @@ class _CommitmentsScreenState extends ConsumerState<CommitmentsScreen> with Sing
                                 fit: BoxFit.scaleDown,
                                 alignment: AlignmentDirectional.centerStart,
                                 child: Text(
-                                  '${totalMonthly.toStringAsFixed(2)} ${l10n.currencySar}',
+                                  '${SarMoney.formatMinor(totalMonthlyMinor)} ${l10n.currencySar}',
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 26,

@@ -16,7 +16,9 @@ import '../data/models/transaction_model.dart';
 import 'transactions_provider.dart';
 
 class AddTransactionScreen extends ConsumerStatefulWidget {
-  const AddTransactionScreen({super.key});
+  final DateTime Function()? nowProvider;
+
+  const AddTransactionScreen({super.key, this.nowProvider});
 
   @override
   ConsumerState<AddTransactionScreen> createState() => _AddTransactionScreenState();
@@ -29,8 +31,10 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
   final _notesController = TextEditingController();
   String _selectedCategory = 'food';
   bool _isLoading = false;
+  bool _isConflictState = false;
   String? _errorMessage;
   String? _draftReferenceNumber;
+  String? _draftTransactionDateIso;
 
   static int _draftSequence = 0;
 
@@ -56,14 +60,38 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
     super.dispose();
   }
 
-  void _invalidateDraftReference() {
+  /// Invalidates both the draft idempotency reference and transaction timestamp
+  /// whenever any user-editable field in the draft changes (FIN-018).
+  void _invalidateDraftIdentity() {
     _draftReferenceNumber = null;
+    _draftTransactionDateIso = null;
+    if (_isConflictState) {
+      setState(() {
+        _isConflictState = false;
+        _errorMessage = null;
+      });
+    }
   }
 
-  String _ensureDraftReference() {
+  /// Allocates a stable `(referenceNumber, transactionDate)` pair once for the
+  /// current unedited draft so retries after a lost response send the exact
+  /// same identity (FIN-018).
+  ({String referenceNumber, String transactionDateIso}) _ensureDraftIdentity() {
+    if (_draftReferenceNumber != null && _draftTransactionDateIso != null) {
+      return (
+        referenceNumber: _draftReferenceNumber!,
+        transactionDateIso: _draftTransactionDateIso!,
+      );
+    }
+    final nowUtc = (widget.nowProvider ?? DateTime.now)().toUtc();
     _draftSequence += 1;
-    return _draftReferenceNumber ??=
-        'manual-${DateTime.now().toUtc().millisecondsSinceEpoch}-$_draftSequence';
+    _draftReferenceNumber =
+        'manual-${nowUtc.millisecondsSinceEpoch}-$_draftSequence';
+    _draftTransactionDateIso = nowUtc.toIso8601String();
+    return (
+      referenceNumber: _draftReferenceNumber!,
+      transactionDateIso: _draftTransactionDateIso!,
+    );
   }
 
   Future<String?> _resolvePrimaryWalletId(Dio dio) async {
@@ -100,6 +128,10 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
     return null;
   }
 
+  bool _isConflictError(Object error) {
+    return error is DioException && error.response?.statusCode == 409;
+  }
+
   String _describeFailure(Object error, bool isArabic) {
     if (error is DioException) {
       final code = error.response?.statusCode;
@@ -110,8 +142,8 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
       }
       if (code == 409) {
         return isArabic
-            ? 'حدث تعارض أثناء تحديث الرصيد. يرجى إعادة المحاولة.'
-            : 'Balance update conflict detected. Please retry.';
+            ? 'تعارض في الحفظ (409): قد تكون هذه العملية مسجّلة مسبقاً بنفس المرجع. لم تتم إعادة الإرسال تلقائياً؛ يرجى مراجعة قائمة العمليات أولاً.'
+            : 'Save conflict (409): this transaction reference may already be recorded. Automatic resubmission was stopped; please review your transactions first.';
       }
       if (code == 400) {
         return isArabic
@@ -120,12 +152,12 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
       }
     }
     return isArabic
-        ? 'تعذر حفظ العملية عبر الخادم. تم الاحتفاظ بمدخلاتك لإعادة المحاولة.'
-        : 'Could not save transaction to the server. Your inputs were preserved so you can retry.';
+        ? 'تعذر تأكيد حفظ العملية عبر الخادم. تم الاحتفاظ بمدخلاتك ومرجع المسودة لإعادة المحاولة بأمان.'
+        : 'Could not confirm saving with the server. Your inputs and draft reference were preserved for safe retry.';
   }
 
   Future<void> _save() async {
-    if (_isLoading) return;
+    if (_isLoading || _isConflictState) return;
     final isArabic = Localizations.localeOf(context).languageCode == 'ar';
 
     final amountMinor = SarMoney.tryParseStrictInputMinor(_amountController.text);
@@ -151,6 +183,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
     setState(() {
       _isLoading = true;
       _errorMessage = null;
+      _isConflictState = false;
     });
 
     try {
@@ -168,7 +201,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
       }
 
       final categoryId = await _resolveCategoryId(dio, _selectedCategory);
-      final referenceNumber = _ensureDraftReference();
+      final identity = _ensureDraftIdentity();
       final notes = _notesController.text.trim();
 
       await dio.post(
@@ -180,13 +213,14 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
           'currency': 'SAR',
           'merchant': merchant,
           'categoryId': categoryId,
-          'transactionDate': DateTime.now().toUtc().toIso8601String(),
+          'transactionDate': identity.transactionDateIso,
           if (notes.isNotEmpty) 'notes': notes,
-          'referenceNumber': referenceNumber,
+          'referenceNumber': identity.referenceNumber,
         },
       );
 
-      _invalidateDraftReference();
+      _draftReferenceNumber = null;
+      _draftTransactionDateIso = null;
       ref.invalidate(walletsProvider);
       ref.invalidate(transactionsProvider);
       ref.invalidate(dashboardProvider);
@@ -204,9 +238,19 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
       );
       Navigator.of(context).maybePop(true);
     } catch (e) {
+      final isConflict = _isConflictError(e);
+      if (isConflict) {
+        // Refresh cached server data without auto-retrying so the user can
+        // inspect whether the earlier attempt was already committed (FIN-018).
+        ref.invalidate(walletsProvider);
+        ref.invalidate(transactionsProvider);
+        ref.invalidate(dashboardProvider);
+        ref.invalidate(budgetsProvider);
+      }
       if (!mounted) return;
       setState(() {
         _isLoading = false;
+        _isConflictState = isConflict;
         _errorMessage = _describeFailure(e, isArabic);
       });
     }
@@ -237,10 +281,15 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                       onTap: _isLoading
                           ? null
                           : () {
+                              if (_transactionType == TransactionTypeCode.purchase) {
+                                return;
+                              }
                               setState(() {
                                 _transactionType = TransactionTypeCode.purchase;
                                 _errorMessage = null;
-                                _invalidateDraftReference();
+                                _isConflictState = false;
+                                _draftReferenceNumber = null;
+                                _draftTransactionDateIso = null;
                               });
                             },
                     ),
@@ -254,10 +303,15 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                       onTap: _isLoading
                           ? null
                           : () {
+                              if (_transactionType == TransactionTypeCode.deposit) {
+                                return;
+                              }
                               setState(() {
                                 _transactionType = TransactionTypeCode.deposit;
                                 _errorMessage = null;
-                                _invalidateDraftReference();
+                                _isConflictState = false;
+                                _draftReferenceNumber = null;
+                                _draftTransactionDateIso = null;
                               });
                             },
                     ),
@@ -303,11 +357,21 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                       const SizedBox(height: 6),
                       Align(
                         alignment: AlignmentDirectional.centerEnd,
-                        child: TextButton.icon(
-                          onPressed: _isLoading ? null : _save,
-                          icon: const Icon(Icons.refresh, size: 16),
-                          label: Text(isArabic ? 'إعادة المحاولة' : 'Retry'),
-                        ),
+                        child: _isConflictState
+                            ? TextButton.icon(
+                                onPressed: _isLoading
+                                    ? null
+                                    : () => Navigator.of(context).maybePop(false),
+                                icon: const Icon(Icons.list_alt_outlined, size: 16),
+                                label: Text(
+                                  isArabic ? 'مراجعة العمليات' : 'Review Transactions',
+                                ),
+                              )
+                            : TextButton.icon(
+                                onPressed: _isLoading ? null : _save,
+                                icon: const Icon(Icons.refresh, size: 16),
+                                label: Text(isArabic ? 'إعادة المحاولة' : 'Retry'),
+                              ),
                       ),
                     ],
                   ),
@@ -331,7 +395,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                         ],
                         autofocus: true,
                         textAlign: TextAlign.center,
-                        onChanged: (_) => _invalidateDraftReference(),
+                        onChanged: (_) => _invalidateDraftIdentity(),
                         style: TextStyle(
                           fontSize: 42,
                           fontWeight: FontWeight.bold,
@@ -364,7 +428,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                 label: l10n.merchant,
                 hint: isArabic ? 'البيك، جرير، أوبر...' : 'Merchant or description...',
                 prefixIcon: const Icon(Icons.storefront_outlined, size: 20),
-                onChanged: (_) => _invalidateDraftReference(),
+                onChanged: (_) => _invalidateDraftIdentity(),
               ),
               const SizedBox(height: 20),
 
@@ -393,10 +457,14 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                     onSelected: _isLoading
                         ? null
                         : (selected) {
-                            if (selected) {
+                            final nextKey = cat['key']!;
+                            if (selected && _selectedCategory != nextKey) {
                               setState(() {
-                                _selectedCategory = cat['key']!;
-                                _invalidateDraftReference();
+                                _selectedCategory = nextKey;
+                                _isConflictState = false;
+                                _errorMessage = null;
+                                _draftReferenceNumber = null;
+                                _draftTransactionDateIso = null;
                               });
                             }
                           },
@@ -412,7 +480,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                 hint: l10n.optional,
                 prefixIcon: const Icon(Icons.edit_note_outlined, size: 20),
                 maxLines: 2,
-                onChanged: (_) => _invalidateDraftReference(),
+                onChanged: (_) => _invalidateDraftIdentity(),
               ),
               const SizedBox(height: 32),
 
@@ -423,7 +491,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                 child: MizanButton(
                   text: l10n.save,
                   isLoading: _isLoading,
-                  onPressed: _isLoading ? null : _save,
+                  onPressed: (_isLoading || _isConflictState) ? null : _save,
                 ),
               ),
               const SizedBox(height: 16),

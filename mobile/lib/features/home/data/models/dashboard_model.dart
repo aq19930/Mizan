@@ -1,3 +1,4 @@
+import 'package:mobile/core/date/riyadh_date.dart';
 import 'package:mobile/features/transactions/data/models/transaction_model.dart';
 
 class CategorySpendingModel {
@@ -57,7 +58,7 @@ class UpcomingCommitmentSummary {
       title: json['title'] ?? '',
       category: json['category'] ?? 'Other',
       amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
-      dueDate: DateTime.tryParse(json['dueDate']?.toString() ?? '') ?? DateTime.now(),
+      dueDate: RiyadhDate.parseCalendarDay(json['dueDate']?.toString()),
       daysUntilDue: (json['daysUntilDue'] as num?)?.toInt() ?? 0,
       isPaid: json['isPaid'] as bool? ?? false,
     );
@@ -80,7 +81,7 @@ class DashboardModel {
 
   DashboardModel({
     required this.currentBalance,
-    this.committedAmount = 1592.0,
+    this.committedAmount = 0.0,
     double? availableToSpend,
     required this.spentToday,
     required this.dailyLimit,
@@ -91,7 +92,7 @@ class DashboardModel {
     this.upcomingCommitments = const [],
     required this.aiInsightAr,
     required this.aiInsightEn,
-  }) : availableToSpend = availableToSpend ?? (currentBalance - 1592.0 > 0 ? currentBalance - 1592.0 : 0.0);
+  }) : availableToSpend = availableToSpend ?? (currentBalance - committedAmount > 0 ? currentBalance - committedAmount : 0.0);
 
   factory DashboardModel.fromJson(Map<String, dynamic> json) {
     final rawRecent = json['recentTransactions'] as List? ?? [];
@@ -99,7 +100,7 @@ class DashboardModel {
     final rawUpcoming = json['upcomingCommitments'] as List? ?? [];
 
     final balance = (json['currentBalance'] as num?)?.toDouble() ?? 0.0;
-    final committed = (json['committedAmount'] as num?)?.toDouble() ?? 1592.0;
+    final committed = (json['committedAmount'] as num?)?.toDouble() ?? 0.0;
     final available = (json['availableToSpend'] as num?)?.toDouble() ?? (balance - committed > 0 ? balance - committed : 0.0);
 
     return DashboardModel(

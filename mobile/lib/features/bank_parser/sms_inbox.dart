@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../core/date/riyadh_date.dart';
 import '../../core/money/sar_money.dart';
 import '../../core/network/dio_client.dart';
 import '../../core/notifications/notification_service.dart';
@@ -238,7 +239,11 @@ class _ReviewState extends ConsumerState<_Review> {
   );
   DateTime? due;
   bool busy = false;
+  bool feeAmbiguityConfirmed = false;
   String? errorMessage;
+
+  bool get _hasFeeAmbiguity => widget.item['feeAmbiguous'] == true;
+  bool get _hasIncludedFee => widget.item['feeIncluded'] == true;
 
   String _initialAmountText() {
     final minor = widget.item['amountMinor'];
@@ -293,6 +298,14 @@ class _ReviewState extends ConsumerState<_Review> {
       hint('راجع قيمة الرسوم (يجب أن تكون صفراً أو أكبر)');
       return;
     }
+    if (approve && !bill && _hasFeeAmbiguity && !feeAmbiguityConfirmed) {
+      setState(
+        () => errorMessage =
+            'يوجد غموض في شمول الرسوم؛ يرجى مراجعة صافي المبلغ والرسوم وتأكيد صحتهما قبل الموافقة.',
+      );
+      hint('أكد صافي المبلغ والرسوم أولاً بسبب غموض نص الرسالة');
+      return;
+    }
     if (approve && bill && due == null) {
       setState(() => errorMessage = 'اختر تاريخ استحقاق الفاتورة');
       hint('اختر تاريخ استحقاق الفاتورة');
@@ -312,9 +325,13 @@ class _ReviewState extends ConsumerState<_Review> {
         final title = name.text.trim().isEmpty
             ? (labels[kind] ?? kind)
             : name.text.trim();
-        final date = DateTime.fromMillisecondsSinceEpoch(
+        final eventInstant = DateTime.fromMillisecondsSinceEpoch(
           widget.item['time'],
           isUtc: true,
+        );
+        final date = eventInstant.toIso8601String();
+        final riyadhStartDate = RiyadhDate.fromInstantToRiyadhDayUtc(
+          eventInstant,
         ).toIso8601String();
         final hash = widget.item['hash']?.toString() ?? '';
         final currency = widget.item['currency']?.toString() ?? 'SAR';
@@ -334,8 +351,8 @@ class _ReviewState extends ConsumerState<_Review> {
                   'frequency': 'OneTime',
                   'isRecurring': false,
                   'autoRenew': false,
-                  'startDate': date,
-                  'dueDate': due!.toUtc().toIso8601String(),
+                  'startDate': riyadhStartDate,
+                  'dueDate': RiyadhDate.formatCalendarDayIsoUtc(due!),
                   'reference': 'sms:$hash',
                 } else ...{
                   'type': kind,
@@ -374,9 +391,9 @@ class _ReviewState extends ConsumerState<_Review> {
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
-    final stamp = DateTime.fromMillisecondsSinceEpoch(
-      item['time'],
-    ).toString().substring(0, 16);
+    final stamp = RiyadhDate.formatRiyadhDateTime(
+      DateTime.fromMillisecondsSinceEpoch(item['time'], isUtc: true),
+    );
     final currency = item['currency']?.toString() ?? 'SAR';
     final isBill = kind == 'DUE';
     final isCredit = credits.contains(kind);
@@ -409,6 +426,47 @@ class _ReviewState extends ConsumerState<_Review> {
                 fontWeight: FontWeight.bold,
               ),
             ),
+            if (_hasIncludedFee && !isBill)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'الرسوم مشمولة في إجمالي الرسالة — تم فصل صافي المبلغ والرسوم للمراجعة دون مضاعفة.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            if (_hasFeeAmbiguity && !isBill)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'غموض في شمول الرسوم: تأكد من صافي المبلغ والرسوم قبل الموافقة لتفادي مضاعفة الخصم.',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12,
+                      ),
+                    ),
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      value: feeAmbiguityConfirmed,
+                      onChanged: busy
+                          ? null
+                          : (v) => setState(
+                              () => feeAmbiguityConfirmed = v ?? false,
+                            ),
+                      title: const Text(
+                        'راجعت صافي المبلغ والرسوم والإجمالي النهائي وأؤكد صحتها',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             if (item['multiple'] == true)
               const Text(
                 'ورد أكثر من مبلغ. تأكد من مبلغ العملية والرسوم قبل الموافقة.',
@@ -441,7 +499,9 @@ class _ReviewState extends ConsumerState<_Review> {
               ),
               onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
-                labelText: 'المبلغ ($currency)',
+                labelText: _hasIncludedFee && !isBill
+                    ? 'صافي المبلغ ($currency)'
+                    : 'المبلغ ($currency)',
               ),
             ),
             if (!isBill)
@@ -485,19 +545,22 @@ class _ReviewState extends ConsumerState<_Review> {
                         );
                         if (d != null && mounted) {
                           setState(
-                            () => due = DateTime(d.year, d.month, d.day, 12),
+                            () => due = RiyadhDate.calendarDayAsUtcMidnight(d),
                           );
                         }
                       },
                 child: Text(
                   due == null
                       ? 'اختر تاريخ الاستحقاق'
-                      : due.toString().substring(0, 10),
+                      : RiyadhDate.formatIsoDateOnly(due!),
                 ),
               ),
             const SizedBox(height: 12),
             FilledButton(
-              onPressed: busy ? null : () => decide(true),
+              onPressed:
+                  (busy || (!isBill && _hasFeeAmbiguity && !feeAmbiguityConfirmed))
+                  ? null
+                  : () => decide(true),
               child: Text(
                 kind == 'DUE'
                     ? 'موافقة • إضافة التزام دون خصم'

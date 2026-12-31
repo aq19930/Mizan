@@ -1,3 +1,4 @@
+import 'package:mobile/core/date/riyadh_date.dart';
 import 'package:mobile/core/money/sar_money.dart';
 import 'package:mobile/features/bank_parser/data/models/transaction_direction.dart';
 
@@ -265,10 +266,9 @@ class TransactionModel {
       categoryNameEn: json['categoryNameEn']?.toString(),
       categoryIcon: json['categoryIcon']?.toString(),
       categoryColorHex: json['categoryColorHex']?.toString(),
-      transactionDate: json['transactionDate'] != null
-          ? (DateTime.tryParse(json['transactionDate'].toString()) ??
-              DateTime.now())
-          : DateTime.now(),
+      transactionDate: RiyadhDate.parseUtcInstant(
+        json['transactionDate']?.toString(),
+      ),
       source: json['source'] is int
           ? json['source'] as int
           : int.tryParse(json['source']?.toString() ?? '') ?? 0,

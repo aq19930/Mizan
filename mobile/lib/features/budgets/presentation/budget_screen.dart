@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile/l10n/app_localizations.dart';
+import '../../../core/money/sar_money.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/widgets/mizan_card.dart';
 import '../../../shared/widgets/mizan_category_icon.dart';
@@ -159,10 +160,20 @@ class BudgetScreen extends ConsumerWidget {
                 ),
               ),
               data: (budgets) {
-                final totalBudget = budgets.fold<double>(0, (sum, b) => sum + b.amount);
-                final totalSpent = budgets.fold<double>(0, (sum, b) => sum + b.spent);
-                final totalRemaining = (totalBudget - totalSpent).clamp(0.0, double.infinity);
-                final percentage = totalBudget > 0 ? (totalSpent / totalBudget).clamp(0.0, 1.0) : 0.0;
+                final totalBudgetMinor = budgets.fold<int>(
+                  0,
+                  (sum, b) => SarMoney.add(sum, SarMoney.parseMinorOrZero(b.amount)),
+                );
+                final totalSpentMinor = budgets.fold<int>(
+                  0,
+                  (sum, b) => SarMoney.add(sum, SarMoney.parseMinorOrZero(b.spent)),
+                );
+                final totalRemainingMinor = (totalBudgetMinor - totalSpentMinor) > 0
+                    ? (totalBudgetMinor - totalSpentMinor)
+                    : 0;
+                final percentage = totalBudgetMinor > 0
+                    ? (totalSpentMinor / totalBudgetMinor).clamp(0.0, 1.0)
+                    : 0.0;
 
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -211,7 +222,7 @@ class BudgetScreen extends ConsumerWidget {
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            '${totalBudget > 0 ? totalBudget.toStringAsFixed(0) : '5,000'} ${l10n.currencySar}',
+                            '${SarMoney.formatMinor(totalBudgetMinor)} ${l10n.currencySar}',
                             style: const TextStyle(
                               fontSize: 26,
                               fontWeight: FontWeight.bold,
@@ -251,7 +262,7 @@ class BudgetScreen extends ConsumerWidget {
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    '${totalSpent.toStringAsFixed(0)} ${l10n.currencySar}',
+                                    '${SarMoney.formatMinor(totalSpentMinor)} ${l10n.currencySar}',
                                     style: const TextStyle(
                                       fontSize: 14,
                                       fontWeight: FontWeight.bold,
@@ -272,7 +283,7 @@ class BudgetScreen extends ConsumerWidget {
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    '${totalRemaining.toStringAsFixed(0)} ${l10n.currencySar}',
+                                    '${SarMoney.formatMinor(totalRemainingMinor)} ${l10n.currencySar}',
                                     style: const TextStyle(
                                       fontSize: 14,
                                       fontWeight: FontWeight.bold,
@@ -306,7 +317,7 @@ class BudgetScreen extends ConsumerWidget {
                       separatorBuilder: (_, _) => const SizedBox(height: 10),
                       itemBuilder: (context, index) {
                         final b = budgets[index];
-                        final catPercent = (b.spent / b.amount).clamp(0.0, 1.0);
+                        final catPercent = b.amount > 0 ? (b.spent / b.amount).clamp(0.0, 1.0) : 0.0;
                         final color = catPercent > 0.9
                             ? AppColors.dangerRed
                             : (catPercent > 0.75 ? AppColors.warningAmber : AppColors.accentBrightGreen);
