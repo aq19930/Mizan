@@ -1,3 +1,57 @@
+double _requireDouble(Map<String, dynamic> json, String key) {
+  final raw = json[key];
+  if (raw is num && raw.isFinite) {
+    return raw.toDouble();
+  }
+  throw FormatException('Missing or invalid numeric field: $key');
+}
+
+int _requireInt(Map<String, dynamic> json, String key) {
+  final raw = json[key];
+  if (raw is int) return raw;
+  if (raw is num && raw.isFinite && raw == raw.truncateToDouble()) {
+    return raw.toInt();
+  }
+  throw FormatException('Missing or invalid integer field: $key');
+}
+
+bool _requireBool(Map<String, dynamic> json, String key) {
+  final raw = json[key];
+  if (raw is bool) return raw;
+  throw FormatException('Missing or invalid boolean field: $key');
+}
+
+String _requireString(Map<String, dynamic> json, String key) {
+  final raw = json[key];
+  if (raw is String && raw.trim().isNotEmpty) {
+    return raw;
+  }
+  throw FormatException('Missing or invalid string field: $key');
+}
+
+String _optionalString(Map<String, dynamic> json, String key) {
+  final raw = json[key];
+  return raw is String ? raw : '';
+}
+
+Map<String, dynamic> _requireMap(Map<String, dynamic> json, String key) {
+  final raw = json[key];
+  if (raw is Map<String, dynamic>) return raw;
+  if (raw is Map) {
+    return Map<String, dynamic>.from(raw);
+  }
+  throw FormatException('Missing or invalid object field: $key');
+}
+
+DateTime _requireDateTime(Map<String, dynamic> json, String key) {
+  final raw = json[key];
+  if (raw is String) {
+    final parsed = DateTime.tryParse(raw);
+    if (parsed != null) return parsed;
+  }
+  throw FormatException('Missing or invalid date field: $key');
+}
+
 class HealthFactorModel {
   final String nameAr;
   final String nameEn;
@@ -21,14 +75,14 @@ class HealthFactorModel {
 
   factory HealthFactorModel.fromJson(Map<String, dynamic> json) {
     return HealthFactorModel(
-      nameAr: json['nameAr'] ?? '',
-      nameEn: json['nameEn'] ?? '',
-      weight: (json['weight'] as num?)?.toDouble() ?? 0.2,
-      score: (json['score'] as num?)?.toDouble() ?? 75.0,
-      statusAr: json['statusAr'] ?? '',
-      statusEn: json['statusEn'] ?? '',
-      descriptionAr: json['descriptionAr'] ?? '',
-      descriptionEn: json['descriptionEn'] ?? '',
+      nameAr: _optionalString(json, 'nameAr'),
+      nameEn: _optionalString(json, 'nameEn'),
+      weight: _requireDouble(json, 'weight'),
+      score: _requireDouble(json, 'score'),
+      statusAr: _optionalString(json, 'statusAr'),
+      statusEn: _optionalString(json, 'statusEn'),
+      descriptionAr: _optionalString(json, 'descriptionAr'),
+      descriptionEn: _optionalString(json, 'descriptionEn'),
     );
   }
 }
@@ -55,18 +109,26 @@ class FinancialHealthModel {
   });
 
   factory FinancialHealthModel.fromJson(Map<String, dynamic> json) {
+    final rawFactors = json['factors'];
+    final factors = rawFactors is List
+        ? rawFactors
+            .map(
+              (e) => HealthFactorModel.fromJson(
+                Map<String, dynamic>.from(e as Map),
+              ),
+            )
+            .toList()
+        : <HealthFactorModel>[];
+
     return FinancialHealthModel(
-      score: json['score'] ?? 78,
-      statusAr: json['statusAr'] ?? 'جيد',
-      statusEn: json['statusEn'] ?? 'Good',
-      summaryAr: json['summaryAr'] ?? '',
-      summaryEn: json['summaryEn'] ?? '',
-      factors: (json['factors'] as List?)
-              ?.map((e) => HealthFactorModel.fromJson(e as Map<String, dynamic>))
-              .toList() ??
-          [],
-      scoringFormula: json['scoringFormula'] ?? '',
-      evaluatedAt: DateTime.tryParse(json['evaluatedAt'] ?? '') ?? DateTime.now(),
+      score: _requireInt(json, 'score'),
+      statusAr: _requireString(json, 'statusAr'),
+      statusEn: _requireString(json, 'statusEn'),
+      summaryAr: _optionalString(json, 'summaryAr'),
+      summaryEn: _optionalString(json, 'summaryEn'),
+      factors: factors,
+      scoringFormula: _optionalString(json, 'scoringFormula'),
+      evaluatedAt: _requireDateTime(json, 'evaluatedAt'),
     );
   }
 }
@@ -84,9 +146,9 @@ class ForecastBoundsModel {
 
   factory ForecastBoundsModel.fromJson(Map<String, dynamic> json) {
     return ForecastBoundsModel(
-      low: (json['low'] as num?)?.toDouble() ?? 3200.0,
-      expected: (json['expected'] as num?)?.toDouble() ?? 3600.0,
-      high: (json['high'] as num?)?.toDouble() ?? 3950.0,
+      low: _requireDouble(json, 'low'),
+      expected: _requireDouble(json, 'expected'),
+      high: _requireDouble(json, 'high'),
     );
   }
 }
@@ -120,19 +182,20 @@ class FinancialForecastModel {
 
   factory FinancialForecastModel.fromJson(Map<String, dynamic> json) {
     return FinancialForecastModel(
-      monthEndBalance: json['monthEndBalance'] != null
-          ? ForecastBoundsModel.fromJson(json['monthEndBalance'])
-          : ForecastBoundsModel(low: 3200, expected: 3600, high: 3950),
-      confidence: (json['confidence'] as num?)?.toDouble() ?? 0.81,
-      confidenceLevelAr: json['confidenceLevelAr'] ?? 'دقة عالية',
-      confidenceLevelEn: json['confidenceLevelEn'] ?? 'High Confidence',
-      explanationAr: json['explanationAr'] ?? '',
-      explanationEn: json['explanationEn'] ?? '',
-      currentBalance: (json['currentBalance'] as num?)?.toDouble() ?? 14500.0,
-      expectedRemainingIncome: (json['expectedRemainingIncome'] as num?)?.toDouble() ?? 0.0,
-      expectedDiscretionarySpend: (json['expectedDiscretionarySpend'] as num?)?.toDouble() ?? 2900.0,
-      upcomingCommitments: (json['upcomingCommitments'] as num?)?.toDouble() ?? 2150.0,
-      daysRemainingInMonth: json['daysRemainingInMonth'] ?? 14,
+      monthEndBalance: ForecastBoundsModel.fromJson(
+        _requireMap(json, 'monthEndBalance'),
+      ),
+      confidence: _requireDouble(json, 'confidence'),
+      confidenceLevelAr: _optionalString(json, 'confidenceLevelAr'),
+      confidenceLevelEn: _optionalString(json, 'confidenceLevelEn'),
+      explanationAr: _optionalString(json, 'explanationAr'),
+      explanationEn: _optionalString(json, 'explanationEn'),
+      currentBalance: _requireDouble(json, 'currentBalance'),
+      expectedRemainingIncome: _requireDouble(json, 'expectedRemainingIncome'),
+      expectedDiscretionarySpend:
+          _requireDouble(json, 'expectedDiscretionarySpend'),
+      upcomingCommitments: _requireDouble(json, 'upcomingCommitments'),
+      daysRemainingInMonth: _requireInt(json, 'daysRemainingInMonth'),
     );
   }
 }
@@ -163,14 +226,16 @@ class ScheduledCommitmentItemModel {
   factory ScheduledCommitmentItemModel.fromJson(Map<String, dynamic> json) {
     return ScheduledCommitmentItemModel(
       commitmentId: json['commitmentId']?.toString() ?? '',
-      nameAr: json['nameAr'] ?? '',
-      nameEn: json['nameEn'] ?? '',
-      category: json['category'] ?? '',
-      amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
-      dueDate: DateTime.tryParse(json['dueDate'] ?? '') ?? DateTime.now(),
-      frequency: json['frequency'] ?? 'Monthly',
-      status: json['status'] ?? 'Upcoming',
-      remainingPayments: json['remainingPayments'] ?? 12,
+      nameAr: _optionalString(json, 'nameAr'),
+      nameEn: _optionalString(json, 'nameEn'),
+      category: _optionalString(json, 'category'),
+      amount: _requireDouble(json, 'amount'),
+      dueDate: _requireDateTime(json, 'dueDate'),
+      frequency: _optionalString(json, 'frequency'),
+      status: _optionalString(json, 'status'),
+      remainingPayments: (json['remainingPayments'] is num)
+          ? (json['remainingPayments'] as num).toInt()
+          : 0,
     );
   }
 }
@@ -193,16 +258,22 @@ class MonthlyCommitmentGroupModel {
   });
 
   factory MonthlyCommitmentGroupModel.fromJson(Map<String, dynamic> json) {
+    final rawCommitments = json['commitments'];
     return MonthlyCommitmentGroupModel(
-      monthKey: json['monthKey'] ?? '',
-      monthLabelAr: json['monthLabelAr'] ?? '',
-      monthLabelEn: json['monthLabelEn'] ?? '',
-      totalAmount: (json['totalAmount'] as num?)?.toDouble() ?? 0.0,
-      isHeavyMonth: json['isHeavyMonth'] ?? false,
-      commitments: (json['commitments'] as List?)
-              ?.map((e) => ScheduledCommitmentItemModel.fromJson(e as Map<String, dynamic>))
-              .toList() ??
-          [],
+      monthKey: _optionalString(json, 'monthKey'),
+      monthLabelAr: _optionalString(json, 'monthLabelAr'),
+      monthLabelEn: _optionalString(json, 'monthLabelEn'),
+      totalAmount: _requireDouble(json, 'totalAmount'),
+      isHeavyMonth: json['isHeavyMonth'] == true,
+      commitments: rawCommitments is List
+          ? rawCommitments
+              .map(
+                (e) => ScheduledCommitmentItemModel.fromJson(
+                  Map<String, dynamic>.from(e as Map),
+                ),
+              )
+              .toList()
+          : <ScheduledCommitmentItemModel>[],
     );
   }
 }
@@ -227,17 +298,26 @@ class CommitmentScheduleModel {
   });
 
   factory CommitmentScheduleModel.fromJson(Map<String, dynamic> json) {
+    final rawMonths = json['months'];
     return CommitmentScheduleModel(
-      totalMonths: json['totalMonths'] ?? 12,
-      totalObligations: (json['totalObligations'] as num?)?.toDouble() ?? 0.0,
-      monthlyAverage: (json['monthlyAverage'] as num?)?.toDouble() ?? 0.0,
-      heavyMonths: (json['heavyMonths'] as List?)?.map((e) => e.toString()).toList() ?? [],
-      months: (json['months'] as List?)
-              ?.map((e) => MonthlyCommitmentGroupModel.fromJson(e as Map<String, dynamic>))
+      totalMonths: _requireInt(json, 'totalMonths'),
+      totalObligations: _requireDouble(json, 'totalObligations'),
+      monthlyAverage: _requireDouble(json, 'monthlyAverage'),
+      heavyMonths: (json['heavyMonths'] as List?)
+              ?.map((e) => e.toString())
               .toList() ??
-          [],
-      aiAnalysisAr: json['aiAnalysisAr'] ?? '',
-      aiAnalysisEn: json['aiAnalysisEn'] ?? '',
+          const [],
+      months: rawMonths is List
+          ? rawMonths
+              .map(
+                (e) => MonthlyCommitmentGroupModel.fromJson(
+                  Map<String, dynamic>.from(e as Map),
+                ),
+              )
+              .toList()
+          : <MonthlyCommitmentGroupModel>[],
+      aiAnalysisAr: _optionalString(json, 'aiAnalysisAr'),
+      aiAnalysisEn: _optionalString(json, 'aiAnalysisEn'),
     );
   }
 }
@@ -263,13 +343,15 @@ class AnalysisSummaryModel {
 
   factory AnalysisSummaryModel.fromJson(Map<String, dynamic> json) {
     return AnalysisSummaryModel(
-      health: FinancialHealthModel.fromJson(json['health'] ?? {}),
-      forecast: FinancialForecastModel.fromJson(json['forecast'] ?? {}),
-      commitments: CommitmentScheduleModel.fromJson(json['commitments'] ?? {}),
-      aiAnalysisTextAr: json['aiAnalysisTextAr'] ?? '',
-      aiAnalysisTextEn: json['aiAnalysisTextEn'] ?? '',
-      safeDailySpending: (json['safeDailySpending'] as num?)?.toDouble() ?? 120.0,
-      lastUpdated: DateTime.tryParse(json['lastUpdated'] ?? '') ?? DateTime.now(),
+      health: FinancialHealthModel.fromJson(_requireMap(json, 'health')),
+      forecast: FinancialForecastModel.fromJson(_requireMap(json, 'forecast')),
+      commitments: CommitmentScheduleModel.fromJson(
+        _requireMap(json, 'commitments'),
+      ),
+      aiAnalysisTextAr: _optionalString(json, 'aiAnalysisTextAr'),
+      aiAnalysisTextEn: _optionalString(json, 'aiAnalysisTextEn'),
+      safeDailySpending: _requireDouble(json, 'safeDailySpending'),
+      lastUpdated: _requireDateTime(json, 'lastUpdated'),
     );
   }
 }
@@ -299,15 +381,15 @@ class StressTestResultModel {
 
   factory StressTestResultModel.fromJson(Map<String, dynamic> json) {
     return StressTestResultModel(
-      scenarioKey: json['scenarioKey'] ?? '',
-      titleAr: json['titleAr'] ?? '',
-      titleEn: json['titleEn'] ?? '',
-      monthlyCommitments: (json['monthlyCommitments'] as num?)?.toDouble() ?? 0.0,
-      disposableCash: (json['disposableCash'] as num?)?.toDouble() ?? 0.0,
-      balanceStaysPositive: json['balanceStaysPositive'] ?? true,
-      emergencyReserveRequired: json['emergencyReserveRequired'] ?? false,
-      riskRatingAr: json['riskRatingAr'] ?? '',
-      riskRatingEn: json['riskRatingEn'] ?? '',
+      scenarioKey: _optionalString(json, 'scenarioKey'),
+      titleAr: _optionalString(json, 'titleAr'),
+      titleEn: _optionalString(json, 'titleEn'),
+      monthlyCommitments: _requireDouble(json, 'monthlyCommitments'),
+      disposableCash: _requireDouble(json, 'disposableCash'),
+      balanceStaysPositive: _requireBool(json, 'balanceStaysPositive'),
+      emergencyReserveRequired: json['emergencyReserveRequired'] == true,
+      riskRatingAr: _optionalString(json, 'riskRatingAr'),
+      riskRatingEn: _optionalString(json, 'riskRatingEn'),
     );
   }
 }
@@ -358,30 +440,39 @@ class LoanScenarioResultModel {
   });
 
   factory LoanScenarioResultModel.fromJson(Map<String, dynamic> json) {
+    final rawStress = json['stressTests'];
     return LoanScenarioResultModel(
-      loanAmount: (json['loanAmount'] as num?)?.toDouble() ?? 50000.0,
-      annualRate: (json['annualRate'] as num?)?.toDouble() ?? 5.5,
-      durationMonths: json['durationMonths'] ?? 36,
-      monthlyInstallment: (json['monthlyInstallment'] as num?)?.toDouble() ?? 1500.0,
-      totalPayments: (json['totalPayments'] as num?)?.toDouble() ?? 54000.0,
-      totalFinancingCost: (json['totalFinancingCost'] as num?)?.toDouble() ?? 4000.0,
-      expectedEndDate: DateTime.tryParse(json['expectedEndDate'] ?? '') ?? DateTime.now().add(const Duration(days: 1095)),
-      existingMonthlyCommitments: (json['existingMonthlyCommitments'] as num?)?.toDouble() ?? 2000.0,
-      newTotalCommitments: (json['newTotalCommitments'] as num?)?.toDouble() ?? 3500.0,
-      commitmentRatioBefore: (json['commitmentRatioBefore'] as num?)?.toDouble() ?? 0.28,
-      commitmentRatioAfter: (json['commitmentRatioAfter'] as num?)?.toDouble() ?? 0.50,
-      monthlyAvailableCashBefore: (json['monthlyAvailableCashBefore'] as num?)?.toDouble() ?? 2000.0,
-      monthlyAvailableCashAfter: (json['monthlyAvailableCashAfter'] as num?)?.toDouble() ?? 500.0,
-      ratingAr: json['ratingAr'] ?? 'ضغط مالي مرتفع',
-      ratingEn: json['ratingEn'] ?? 'High Pressure',
-      explanationAr: json['explanationAr'] ?? '',
-      explanationEn: json['explanationEn'] ?? '',
-      stressTests: (json['stressTests'] as List?)
-              ?.map((e) => StressTestResultModel.fromJson(e as Map<String, dynamic>))
-              .toList() ??
-          [],
-      disclaimerAr: json['disclaimerAr'] ?? 'ميزان يقدم دراسات تقديرية ولا يُعد جهة إقراض مرخصة.',
-      disclaimerEn: json['disclaimerEn'] ?? 'Mizan provides planning estimates and is not a licensed lender.',
+      loanAmount: _requireDouble(json, 'loanAmount'),
+      annualRate: _requireDouble(json, 'annualRate'),
+      durationMonths: _requireInt(json, 'durationMonths'),
+      monthlyInstallment: _requireDouble(json, 'monthlyInstallment'),
+      totalPayments: _requireDouble(json, 'totalPayments'),
+      totalFinancingCost: _requireDouble(json, 'totalFinancingCost'),
+      expectedEndDate: _requireDateTime(json, 'expectedEndDate'),
+      existingMonthlyCommitments:
+          _requireDouble(json, 'existingMonthlyCommitments'),
+      newTotalCommitments: _requireDouble(json, 'newTotalCommitments'),
+      commitmentRatioBefore: _requireDouble(json, 'commitmentRatioBefore'),
+      commitmentRatioAfter: _requireDouble(json, 'commitmentRatioAfter'),
+      monthlyAvailableCashBefore:
+          _requireDouble(json, 'monthlyAvailableCashBefore'),
+      monthlyAvailableCashAfter:
+          _requireDouble(json, 'monthlyAvailableCashAfter'),
+      ratingAr: _requireString(json, 'ratingAr'),
+      ratingEn: _requireString(json, 'ratingEn'),
+      explanationAr: _optionalString(json, 'explanationAr'),
+      explanationEn: _optionalString(json, 'explanationEn'),
+      stressTests: rawStress is List
+          ? rawStress
+              .map(
+                (e) => StressTestResultModel.fromJson(
+                  Map<String, dynamic>.from(e as Map),
+                ),
+              )
+              .toList()
+          : <StressTestResultModel>[],
+      disclaimerAr: _optionalString(json, 'disclaimerAr'),
+      disclaimerEn: _optionalString(json, 'disclaimerEn'),
     );
   }
 }
@@ -400,14 +491,21 @@ class LoanCompareResultModel {
   });
 
   factory LoanCompareResultModel.fromJson(Map<String, dynamic> json) {
+    final rawResults = json['results'];
+    if (rawResults is! List) {
+      throw const FormatException('Missing or invalid list field: results');
+    }
     return LoanCompareResultModel(
-      results: (json['results'] as List?)
-              ?.map((e) => LoanScenarioResultModel.fromJson(e as Map<String, dynamic>))
-              .toList() ??
-          [],
-      recommendedOptionIndex: json['recommendedOptionIndex'] ?? 0,
-      comparisonAnalysisAr: json['comparisonAnalysisAr'] ?? '',
-      comparisonAnalysisEn: json['comparisonAnalysisEn'] ?? '',
+      results: rawResults
+          .map(
+            (e) => LoanScenarioResultModel.fromJson(
+              Map<String, dynamic>.from(e as Map),
+            ),
+          )
+          .toList(),
+      recommendedOptionIndex: _requireInt(json, 'recommendedOptionIndex'),
+      comparisonAnalysisAr: _optionalString(json, 'comparisonAnalysisAr'),
+      comparisonAnalysisEn: _optionalString(json, 'comparisonAnalysisEn'),
     );
   }
 }
@@ -437,15 +535,15 @@ class BudgetPlanComparisonModel {
 
   factory BudgetPlanComparisonModel.fromJson(Map<String, dynamic> json) {
     return BudgetPlanComparisonModel(
-      planNameAr: json['planNameAr'] ?? '',
-      planNameEn: json['planNameEn'] ?? '',
-      dailySpendTarget: (json['dailySpendTarget'] as num?)?.toDouble() ?? 120.0,
-      savingsTarget: (json['savingsTarget'] as num?)?.toDouble() ?? 1000.0,
-      emergencyReserve: (json['emergencyReserve'] as num?)?.toDouble() ?? 500.0,
-      reservedForCommitments: (json['reservedForCommitments'] as num?)?.toDouble() ?? 2150.0,
-      discretionaryPool: (json['discretionaryPool'] as num?)?.toDouble() ?? 3600.0,
-      rationaleAr: json['rationaleAr'] ?? '',
-      rationaleEn: json['rationaleEn'] ?? '',
+      planNameAr: _optionalString(json, 'planNameAr'),
+      planNameEn: _optionalString(json, 'planNameEn'),
+      dailySpendTarget: _requireDouble(json, 'dailySpendTarget'),
+      savingsTarget: _requireDouble(json, 'savingsTarget'),
+      emergencyReserve: _requireDouble(json, 'emergencyReserve'),
+      reservedForCommitments: _requireDouble(json, 'reservedForCommitments'),
+      discretionaryPool: _requireDouble(json, 'discretionaryPool'),
+      rationaleAr: _optionalString(json, 'rationaleAr'),
+      rationaleEn: _optionalString(json, 'rationaleEn'),
     );
   }
 }
@@ -469,12 +567,22 @@ class BudgetOptimizationModel {
 
   factory BudgetOptimizationModel.fromJson(Map<String, dynamic> json) {
     return BudgetOptimizationModel(
-      currentPlan: BudgetPlanComparisonModel.fromJson(json['currentPlan'] ?? {}),
-      optimizedPlan: BudgetPlanComparisonModel.fromJson(json['optimizedPlan'] ?? {}),
-      explanationAr: json['explanationAr'] ?? '',
-      explanationEn: json['explanationEn'] ?? '',
-      actionStepsAr: (json['actionStepsAr'] as List?)?.map((e) => e.toString()).toList() ?? [],
-      actionStepsEn: (json['actionStepsEn'] as List?)?.map((e) => e.toString()).toList() ?? [],
+      currentPlan: BudgetPlanComparisonModel.fromJson(
+        _requireMap(json, 'currentPlan'),
+      ),
+      optimizedPlan: BudgetPlanComparisonModel.fromJson(
+        _requireMap(json, 'optimizedPlan'),
+      ),
+      explanationAr: _optionalString(json, 'explanationAr'),
+      explanationEn: _optionalString(json, 'explanationEn'),
+      actionStepsAr: (json['actionStepsAr'] as List?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+      actionStepsEn: (json['actionStepsEn'] as List?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
     );
   }
 }
@@ -508,17 +616,17 @@ class WhatIfResultModel {
 
   factory WhatIfResultModel.fromJson(Map<String, dynamic> json) {
     return WhatIfResultModel(
-      scenarioType: json['scenarioType'] ?? '',
-      titleAr: json['titleAr'] ?? '',
-      titleEn: json['titleEn'] ?? '',
-      immediateImpact: (json['immediateImpact'] as num?)?.toDouble() ?? 0.0,
-      newMonthlyCommitments: (json['newMonthlyCommitments'] as num?)?.toDouble() ?? 0.0,
-      newDisposableCash: (json['newDisposableCash'] as num?)?.toDouble() ?? 0.0,
-      newCommitmentRatio: (json['newCommitmentRatio'] as num?)?.toDouble() ?? 0.0,
-      feasibilityRatingAr: json['feasibilityRatingAr'] ?? '',
-      feasibilityRatingEn: json['feasibilityRatingEn'] ?? '',
-      explanationAr: json['explanationAr'] ?? '',
-      explanationEn: json['explanationEn'] ?? '',
+      scenarioType: _requireString(json, 'scenarioType'),
+      titleAr: _optionalString(json, 'titleAr'),
+      titleEn: _optionalString(json, 'titleEn'),
+      immediateImpact: _requireDouble(json, 'immediateImpact'),
+      newMonthlyCommitments: _requireDouble(json, 'newMonthlyCommitments'),
+      newDisposableCash: _requireDouble(json, 'newDisposableCash'),
+      newCommitmentRatio: _requireDouble(json, 'newCommitmentRatio'),
+      feasibilityRatingAr: _optionalString(json, 'feasibilityRatingAr'),
+      feasibilityRatingEn: _optionalString(json, 'feasibilityRatingEn'),
+      explanationAr: _optionalString(json, 'explanationAr'),
+      explanationEn: _optionalString(json, 'explanationEn'),
     );
   }
 }
@@ -543,14 +651,20 @@ class StructuredAICardModel {
   });
 
   factory StructuredAICardModel.fromJson(Map<String, dynamic> json) {
+    final rawData = json['data'];
+    final dataMap = rawData is Map<String, dynamic>
+        ? rawData
+        : rawData is Map
+            ? Map<String, dynamic>.from(rawData)
+            : <String, dynamic>{};
     return StructuredAICardModel(
-      cardType: json['cardType'] ?? 'MoneySummaryCard',
-      titleAr: json['titleAr'] ?? '',
-      titleEn: json['titleEn'] ?? '',
-      data: (json['data'] as Map<String, dynamic>?) ?? {},
-      actionLabelAr: json['actionLabelAr'],
-      actionLabelEn: json['actionLabelEn'],
-      actionPayload: json['actionPayload'],
+      cardType: _requireString(json, 'cardType'),
+      titleAr: _optionalString(json, 'titleAr'),
+      titleEn: _optionalString(json, 'titleEn'),
+      data: dataMap,
+      actionLabelAr: json['actionLabelAr']?.toString(),
+      actionLabelEn: json['actionLabelEn']?.toString(),
+      actionPayload: json['actionPayload']?.toString(),
     );
   }
 }
@@ -571,12 +685,15 @@ class AISuggestedActionModel {
   });
 
   factory AISuggestedActionModel.fromJson(Map<String, dynamic> json) {
+    final rawParams = json['parameters'];
     return AISuggestedActionModel(
-      actionId: json['actionId'] ?? '',
-      labelAr: json['labelAr'] ?? '',
-      labelEn: json['labelEn'] ?? '',
-      actionType: json['actionType'] ?? '',
-      parameters: (json['parameters'] as Map<String, dynamic>?) ?? {},
+      actionId: _optionalString(json, 'actionId'),
+      labelAr: _optionalString(json, 'labelAr'),
+      labelEn: _optionalString(json, 'labelEn'),
+      actionType: _optionalString(json, 'actionType'),
+      parameters: rawParams is Map
+          ? Map<String, dynamic>.from(rawParams)
+          : const {},
     );
   }
 }
@@ -605,28 +722,49 @@ class AIChatMessageModel {
   });
 
   factory AIChatMessageModel.fromJson(Map<String, dynamic> json) {
+    final rawContent = json['answer'] ?? json['content'];
+    if (rawContent is! String || rawContent.trim().isEmpty) {
+      throw const FormatException('Missing or empty chat message content');
+    }
+
     return AIChatMessageModel(
-      id: json['messageId']?.toString() ?? json['id']?.toString() ?? DateTime.now().millisecondsSinceEpoch.toString(),
-      role: json['role'] ?? 'assistant',
-      content: json['answer'] ?? json['content'] ?? '',
-      severity: json['severity'] ?? 'normal',
+      id: json['messageId']?.toString() ??
+          json['id']?.toString() ??
+          DateTime.now().millisecondsSinceEpoch.toString(),
+      role: _optionalString(json, 'role').isEmpty
+          ? 'assistant'
+          : _optionalString(json, 'role'),
+      content: rawContent,
+      severity: _optionalString(json, 'severity').isEmpty
+          ? 'normal'
+          : _optionalString(json, 'severity'),
       cards: (json['cards'] as List?)
-              ?.map((e) => StructuredAICardModel.fromJson(e as Map<String, dynamic>))
+              ?.map(
+                (e) => StructuredAICardModel.fromJson(
+                  Map<String, dynamic>.from(e as Map),
+                ),
+              )
               .toList() ??
-          [],
+          const [],
       suggestedActions: (json['suggestedActions'] as List?)
-              ?.map((e) => AISuggestedActionModel.fromJson(e as Map<String, dynamic>))
+              ?.map(
+                (e) => AISuggestedActionModel.fromJson(
+                  Map<String, dynamic>.from(e as Map),
+                ),
+              )
               .toList() ??
-          [],
+          const [],
       calculationReferences: (json['calculationReferences'] as List?)
               ?.map((e) => e.toString())
               .toList() ??
-          [],
+          const [],
       suggestedQuestions: (json['suggestedQuestions'] as List?)
               ?.map((e) => e.toString())
               .toList() ??
-          [],
-      createdAt: DateTime.tryParse(json['createdAt'] ?? '') ?? DateTime.now(),
+          const [],
+      createdAt:
+          DateTime.tryParse(json['createdAt']?.toString() ?? '') ??
+              DateTime.now(),
     );
   }
 }
@@ -648,10 +786,12 @@ class AIConversationModel {
 
   factory AIConversationModel.fromJson(Map<String, dynamic> json) {
     return AIConversationModel(
-      id: json['id']?.toString() ?? '',
-      title: json['title'] ?? 'محادثة جديدة',
-      createdAt: DateTime.tryParse(json['createdAt'] ?? '') ?? DateTime.now(),
-      updatedAt: DateTime.tryParse(json['updatedAt'] ?? '') ?? DateTime.now(),
+      id: _requireString(json, 'id'),
+      title: _optionalString(json, 'title').isEmpty
+          ? 'محادثة جديدة'
+          : _optionalString(json, 'title'),
+      createdAt: _requireDateTime(json, 'createdAt'),
+      updatedAt: _requireDateTime(json, 'updatedAt'),
       messageCount: (json['messageCount'] as num?)?.toInt() ?? 0,
     );
   }

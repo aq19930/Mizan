@@ -32,6 +32,8 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
   String _selectedCategory = 'food';
   bool _isLoading = false;
   bool _isConflictState = false;
+  bool _hasUnconfirmedSubmission = false;
+  bool _editedAfterUnconfirmedSave = false;
   String? _errorMessage;
   String? _draftReferenceNumber;
   String? _draftTransactionDateIso;
@@ -61,13 +63,33 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
     super.dispose();
   }
 
-  /// Invalidates the frozen POST payload, draft idempotency reference, and
-  /// transaction timestamp whenever any user-editable field changes (FIN-018).
-  void _invalidateDraftIdentity() {
+  String _unconfirmedEditWarning(bool isArabic) {
+    return isArabic
+        ? 'تحذير: نتيجة الحفظ السابق غير مؤكدة وقد تكون العملية مسجّلة مسبقاً على الخادم. راجع قائمة العمليات أولاً لتجنب الخصم المزدوج قبل إرسال عملية معدّلة.'
+        : 'Warning: the previous save outcome is unconfirmed and may already be recorded on the server. Review your transactions first to avoid a duplicate debit before submitting edited details.';
+  }
+
+  /// Handles user edits to any draft field.
+  ///
+  /// If a previous POST was sent and its outcome is still unconfirmed
+  /// (FIN-025), editing MUST NOT silently drop the unconfirmed state and post a
+  /// second debit. Instead, warn immediately and require explicit confirmation
+  /// before creating a new reference.
+  void _onDraftFieldEdited() {
+    if (_hasUnconfirmedSubmission) {
+      final isArabic = Localizations.localeOf(context).languageCode == 'ar';
+      setState(() {
+        _editedAfterUnconfirmedSave = true;
+        _isConflictState = false;
+        _errorMessage = _unconfirmedEditWarning(isArabic);
+      });
+      return;
+    }
+
     _draftReferenceNumber = null;
     _draftTransactionDateIso = null;
     _frozenDraftPayload = null;
-    if (_isConflictState) {
+    if (_isConflictState || _errorMessage != null) {
       setState(() {
         _isConflictState = false;
         _errorMessage = null;
@@ -134,6 +156,74 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
     return error is DioException && error.response?.statusCode == 409;
   }
 
+  bool _isDefinitiveNonMutatingReject(Object error) {
+    if (error is! DioException) return false;
+    final code = error.response?.statusCode;
+    return code == 400 || code == 401 || code == 403 || code == 422;
+  }
+
+  void _refreshAndReviewTransactions() {
+    ref.invalidate(walletsProvider);
+    ref.invalidate(transactionsProvider);
+    ref.invalidate(dashboardProvider);
+    ref.invalidate(budgetsProvider);
+    Navigator.of(context).maybePop(false);
+  }
+
+  Future<bool> _confirmNewSaveAfterUnconfirmed(bool isArabic) async {
+    final action = await showDialog<String>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          isArabic ? 'تحذير من خصم مزدوج محتمل' : 'Possible Duplicate Transaction',
+        ),
+        content: Text(
+          isArabic
+              ? 'محاولة الحفظ السابقة لم تؤكَّد نتيجتها من الخادم وقد تكون مسجّلة مسبقاً. إرسال التعديل الآن سينشئ عملية جديدة بمرجع مختلف وقد يؤدي إلى خصم مزدوج.\n\nيُنصح بمراجعة قائمة العمليات أولاً.'
+              : 'The previous save attempt was not confirmed by the server and may already be recorded. Submitting edited details now will create a new transaction with a new reference and may cause a duplicate debit.\n\nPlease review your transactions first.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop('review'),
+            child: Text(isArabic ? 'مراجعة العمليات' : 'Review Transactions'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop('cancel'),
+            child: Text(isArabic ? 'إلغاء' : 'Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.dangerRed,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop('confirm_new'),
+            child: Text(isArabic ? 'تأكيد إرسال عملية جديدة' : 'Confirm New Save'),
+          ),
+        ],
+      ),
+    );
+
+    if (!mounted) return false;
+    if (action == 'review') {
+      _refreshAndReviewTransactions();
+      return false;
+    }
+    if (action == 'confirm_new') {
+      setState(() {
+        _hasUnconfirmedSubmission = false;
+        _editedAfterUnconfirmedSave = false;
+        _draftReferenceNumber = null;
+        _draftTransactionDateIso = null;
+        _frozenDraftPayload = null;
+        _isConflictState = false;
+        _errorMessage = null;
+      });
+      return true;
+    }
+    return false;
+  }
+
   String _describeFailure(Object error, bool isArabic) {
     if (error is DioException) {
       final code = error.response?.statusCode;
@@ -147,20 +237,26 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
             ? 'تعارض في الحفظ (409): قد تكون هذه العملية مسجّلة مسبقاً بنفس المرجع. لم تتم إعادة الإرسال تلقائياً؛ يرجى مراجعة قائمة العمليات أولاً.'
             : 'Save conflict (409): this transaction reference may already be recorded. Automatic resubmission was stopped; please review your transactions first.';
       }
-      if (code == 400) {
+      if (code == 400 || code == 422) {
         return isArabic
             ? 'بيانات العملية غير مقبولة من الخادم. راجع المدخلات وأعد المحاولة.'
             : 'Transaction data was rejected. Review inputs and retry.';
       }
     }
     return isArabic
-        ? 'تعذر تأكيد حفظ العملية عبر الخادم. تم الاحتفاظ بمدخلاتك ومرجع المسودة لإعادة المحاولة بأمان.'
-        : 'Could not confirm saving with the server. Your inputs and draft reference were preserved for safe retry.';
+        ? 'تعذر تأكيد حفظ العملية عبر الخادم وقد تكون مسجّلة مسبقاً. تم الاحتفاظ بمرجع المسودة لإعادة المحاولة بأمان، أو راجع العمليات قبل التعديل.'
+        : 'Could not confirm saving with the server — this transaction may already be recorded. Your draft reference was preserved for safe retry, or review transactions before editing.';
   }
 
   Future<void> _save() async {
     if (_isLoading || _isConflictState) return;
     final isArabic = Localizations.localeOf(context).languageCode == 'ar';
+
+    // FIN-025: Prevent silent second debit when editing an unconfirmed draft.
+    if (_hasUnconfirmedSubmission && _editedAfterUnconfirmedSave) {
+      final confirmed = await _confirmNewSaveAfterUnconfirmed(isArabic);
+      if (!confirmed || !mounted) return;
+    }
 
     final amountMinor = SarMoney.tryParseStrictInputMinor(_amountController.text);
     if (amountMinor == null || amountMinor <= 0 || amountMinor > 99999999999) {
@@ -188,6 +284,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
       _isConflictState = false;
     });
 
+    bool postDispatched = false;
     try {
       final dio = ref.read(dioProvider);
       Map<String, dynamic> payload;
@@ -227,11 +324,14 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
         _frozenDraftPayload = Map<String, dynamic>.from(payload);
       }
 
+      postDispatched = true;
       await dio.post('/transactions', data: payload);
 
       _draftReferenceNumber = null;
       _draftTransactionDateIso = null;
       _frozenDraftPayload = null;
+      _hasUnconfirmedSubmission = false;
+      _editedAfterUnconfirmedSave = false;
       ref.invalidate(walletsProvider);
       ref.invalidate(transactionsProvider);
       ref.invalidate(dashboardProvider);
@@ -250,6 +350,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
       Navigator.of(context).maybePop(true);
     } catch (e) {
       final isConflict = _isConflictError(e);
+      final isDefinitiveReject = _isDefinitiveNonMutatingReject(e);
       if (isConflict) {
         // Refresh cached server data without auto-retrying so the user can
         // inspect whether the earlier attempt was already committed (FIN-018).
@@ -258,10 +359,20 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
         ref.invalidate(dashboardProvider);
         ref.invalidate(budgetsProvider);
       }
+      if (isDefinitiveReject) {
+        _frozenDraftPayload = null;
+      }
       if (!mounted) return;
       setState(() {
         _isLoading = false;
         _isConflictState = isConflict;
+        if (postDispatched && !isConflict && !isDefinitiveReject) {
+          _hasUnconfirmedSubmission = true;
+          _editedAfterUnconfirmedSave = false;
+        } else if (isDefinitiveReject) {
+          _hasUnconfirmedSubmission = false;
+          _editedAfterUnconfirmedSave = false;
+        }
         _errorMessage = _describeFailure(e, isArabic);
       });
     }
@@ -297,12 +408,8 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                               }
                               setState(() {
                                 _transactionType = TransactionTypeCode.purchase;
-                                _errorMessage = null;
-                                _isConflictState = false;
-                                _draftReferenceNumber = null;
-                                _draftTransactionDateIso = null;
-                                _frozenDraftPayload = null;
                               });
+                              _onDraftFieldEdited();
                             },
                     ),
                   ),
@@ -320,12 +427,8 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                               }
                               setState(() {
                                 _transactionType = TransactionTypeCode.deposit;
-                                _errorMessage = null;
-                                _isConflictState = false;
-                                _draftReferenceNumber = null;
-                                _draftTransactionDateIso = null;
-                                _frozenDraftPayload = null;
                               });
+                              _onDraftFieldEdited();
                             },
                     ),
                   ),
@@ -368,23 +471,27 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                         ],
                       ),
                       const SizedBox(height: 6),
-                      Align(
-                        alignment: AlignmentDirectional.centerEnd,
-                        child: _isConflictState
-                            ? TextButton.icon(
-                                onPressed: _isLoading
-                                    ? null
-                                    : () => Navigator.of(context).maybePop(false),
-                                icon: const Icon(Icons.list_alt_outlined, size: 16),
-                                label: Text(
-                                  isArabic ? 'مراجعة العمليات' : 'Review Transactions',
-                                ),
-                              )
-                            : TextButton.icon(
-                                onPressed: _isLoading ? null : _save,
-                                icon: const Icon(Icons.refresh, size: 16),
-                                label: Text(isArabic ? 'إعادة المحاولة' : 'Retry'),
+                      Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: 8,
+                        children: [
+                          if (_isConflictState || _hasUnconfirmedSubmission)
+                            TextButton.icon(
+                              onPressed: _isLoading
+                                  ? null
+                                  : _refreshAndReviewTransactions,
+                              icon: const Icon(Icons.list_alt_outlined, size: 16),
+                              label: Text(
+                                isArabic ? 'مراجعة العمليات' : 'Review Transactions',
                               ),
+                            ),
+                          if (!_isConflictState && !_editedAfterUnconfirmedSave)
+                            TextButton.icon(
+                              onPressed: _isLoading ? null : _save,
+                              icon: const Icon(Icons.refresh, size: 16),
+                              label: Text(isArabic ? 'إعادة المحاولة' : 'Retry'),
+                            ),
+                        ],
                       ),
                     ],
                   ),
@@ -408,7 +515,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                         ],
                         autofocus: true,
                         textAlign: TextAlign.center,
-                        onChanged: (_) => _invalidateDraftIdentity(),
+                        onChanged: (_) => _onDraftFieldEdited(),
                         style: TextStyle(
                           fontSize: 42,
                           fontWeight: FontWeight.bold,
@@ -441,7 +548,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                 label: l10n.merchant,
                 hint: isArabic ? 'البيك، جرير، أوبر...' : 'Merchant or description...',
                 prefixIcon: const Icon(Icons.storefront_outlined, size: 20),
-                onChanged: (_) => _invalidateDraftIdentity(),
+                onChanged: (_) => _onDraftFieldEdited(),
               ),
               const SizedBox(height: 20),
 
@@ -474,12 +581,8 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                             if (selected && _selectedCategory != nextKey) {
                               setState(() {
                                 _selectedCategory = nextKey;
-                                _isConflictState = false;
-                                _errorMessage = null;
-                                _draftReferenceNumber = null;
-                                _draftTransactionDateIso = null;
-                                _frozenDraftPayload = null;
                               });
+                              _onDraftFieldEdited();
                             }
                           },
                   );
@@ -494,7 +597,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                 hint: l10n.optional,
                 prefixIcon: const Icon(Icons.edit_note_outlined, size: 20),
                 maxLines: 2,
-                onChanged: (_) => _invalidateDraftIdentity(),
+                onChanged: (_) => _onDraftFieldEdited(),
               ),
               const SizedBox(height: 32),
 

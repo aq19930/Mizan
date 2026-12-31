@@ -156,7 +156,28 @@ class BudgetScreen extends ConsumerWidget {
               error: (_, _) => Center(
                 child: Padding(
                   padding: const EdgeInsets.only(top: 60),
-                  child: Text(l10n.loginFailed),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.cloud_off_outlined, size: 40, color: Colors.orange),
+                      const SizedBox(height: 10),
+                      Text(
+                        isArabic
+                            ? 'بيانات الميزانية غير متاحة حالياً من الخادم.'
+                            : 'Budget data is currently unavailable from the server.',
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 12),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primaryDeepGreen,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () => ref.invalidate(budgetsProvider),
+                        child: Text(isArabic ? 'إعادة المحاولة' : 'Retry'),
+                      ),
+                    ],
+                  ),
                 ),
               ),
               data: (budgets) {

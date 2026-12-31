@@ -270,9 +270,12 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
 
       await tester.pumpWidget(createTestWidget(const InsightsScreen(), locale: const Locale('ar')));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 50));
 
       expect(find.byType(InsightsScreen), findsOneWidget);
+      expect(find.textContaining('14,500'), findsNothing);
+      expect(find.textContaining('6,960.45'), findsNothing);
     });
 
     testWidgets('MoreScreen renders settings and user profile', (WidgetTester tester) async {

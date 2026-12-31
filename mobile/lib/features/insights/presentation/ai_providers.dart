@@ -1,9 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/network/dio_client.dart';
 import '../data/models/ai_models.dart';
 import '../services/ai_service.dart';
 
 final aiServiceProvider = Provider<MizanAiService>((ref) {
-  return MizanAiService();
+  final dio = ref.watch(dioProvider);
+  return MizanAiService(dio: dio);
 });
 
 final analysisSummaryProvider = FutureProvider<AnalysisSummaryModel>((ref) async {
@@ -50,6 +52,7 @@ class AIChatState {
     String? currentLoadingStep,
     String? errorMessage,
     String? conversationId,
+    bool clearConversationId = false,
     List<AIConversationModel>? conversations,
     bool? isLoadingConversations,
     List<String>? quickStarterQuestions,
@@ -57,12 +60,15 @@ class AIChatState {
     return AIChatState(
       messages: messages ?? this.messages,
       isLoading: isLoading ?? this.isLoading,
-      currentLoadingStep: currentLoadingStep ?? this.currentLoadingStep,
+      currentLoadingStep: currentLoadingStep,
       errorMessage: errorMessage,
-      conversationId: conversationId ?? this.conversationId,
+      conversationId:
+          clearConversationId ? null : (conversationId ?? this.conversationId),
       conversations: conversations ?? this.conversations,
-      isLoadingConversations: isLoadingConversations ?? this.isLoadingConversations,
-      quickStarterQuestions: quickStarterQuestions ?? this.quickStarterQuestions,
+      isLoadingConversations:
+          isLoadingConversations ?? this.isLoadingConversations,
+      quickStarterQuestions:
+          quickStarterQuestions ?? this.quickStarterQuestions,
     );
   }
 }
@@ -75,23 +81,10 @@ class AIChatNotifier extends StateNotifier<AIChatState> {
     role: 'assistant',
     content: 'مرحبًا 👋\n'
         'أنا مستشار ميزان المالي.\n\n'
-        'أقدر أساعدك في فهم مصروفاتك، التزاماتك، ميزانيتك، والتخطيط للقرارات المالية بناءً على بياناتك في ميزان.\n\n'
+        'أقدر أساعدك في فهم مصروفاتك، التزاماتك، ميزانيتك، والتخطيط للقرارات المالية بناءً على بياناتك المعتمدة في ميزان.\n\n'
         'وش حاب تعرف؟',
-    cards: [
-      StructuredAICardModel(
-        cardType: 'MoneySummaryCard',
-        titleAr: 'موجز حساباتك الحية',
-        titleEn: 'Live Accounts Brief',
-        data: {
-          'currentBalance': 14500.0,
-          'availableToSpend': 8650.0,
-          'commitments': 2150.0,
-        },
-      ),
-    ],
-    calculationReferences: [
-      'محرك الحسابات المالية (Mizan Financial Calculation Engine)',
-    ],
+    cards: const [],
+    calculationReferences: const [],
     createdAt: DateTime.now(),
   );
 
@@ -101,22 +94,40 @@ class AIChatNotifier extends StateNotifier<AIChatState> {
 
   Future<void> loadConversations() async {
     state = state.copyWith(isLoadingConversations: true);
+    List<AIConversationModel> convs = state.conversations;
+    List<String> questions = state.quickStarterQuestions;
+
     try {
-      final convs = await _service.getConversations();
-      final questions = await _service.getSuggestedQuestions();
-      state = state.copyWith(
-        conversations: convs,
-        quickStarterQuestions: questions.isNotEmpty ? questions : state.quickStarterQuestions,
-        isLoadingConversations: false,
-      );
+      convs = await _service.getConversations();
     } catch (_) {
-      state = state.copyWith(isLoadingConversations: false);
+      convs = const [];
     }
+
+    try {
+      final fetched = await _service.getSuggestedQuestions();
+      if (fetched.isNotEmpty) {
+        questions = fetched;
+      }
+    } catch (_) {
+      // Retain static non-financial starter prompts when endpoint is unavailable.
+    }
+
+    if (!mounted) return;
+    state = state.copyWith(
+      conversations: convs,
+      quickStarterQuestions: questions,
+      isLoadingConversations: false,
+      errorMessage: state.errorMessage,
+    );
   }
 
   Future<void> startNewConversation({String? titleAr, String? titleEn}) async {
     try {
-      final conv = await _service.createConversation(titleAr: titleAr, titleEn: titleEn);
+      final conv = await _service.createConversation(
+        titleAr: titleAr,
+        titleEn: titleEn,
+      );
+      if (!mounted) return;
       state = state.copyWith(
         conversationId: conv.id,
         messages: [_initialGreeting],
@@ -124,10 +135,12 @@ class AIChatNotifier extends StateNotifier<AIChatState> {
       );
       await loadConversations();
     } catch (_) {
+      if (!mounted) return;
       state = state.copyWith(
-        conversationId: DateTime.now().millisecondsSinceEpoch.toString(),
+        clearConversationId: true,
         messages: [_initialGreeting],
-        errorMessage: null,
+        errorMessage:
+            'تعذر إنشاء محادثة جديدة حالياً. خدمة المستشار المالي غير متاحة.',
       );
     }
   }
@@ -150,18 +163,29 @@ class AIChatNotifier extends StateNotifier<AIChatState> {
       createdAt: DateTime.now(),
     );
 
-    String loadingStep = 'جاري فحص ميزانيتك وبياناتك المالية...';
+    String loadingStep = language == 'ar'
+        ? 'جاري فحص ميزانيتك وبياناتك المالية...'
+        : 'Checking your financial data...';
     final lower = text.toLowerCase();
-    if (lower.contains('قرض') || lower.contains('تمويل') || lower.contains('loan')) {
-      loadingStep = 'أستشير محرك حساب القروض ومطابقة معايير البنك المركزي (SAMA)...';
-    } else if (lower.contains('اشتري') || lower.contains('شراء') || lower.contains('جوال') || lower.contains('buy')) {
-      loadingStep = 'أختبر سيناريو الشراء وتأثيره على وتيرة الصرف اليومي...';
-    } else if (lower.contains('التزام') || lower.contains('فواتير') || lower.contains('قسط')) {
-      loadingStep = 'أفحص جدول الالتزامات والسيولة المحجوزة...';
-    } else if (lower.contains('رتب') || lower.contains('راتبي') || lower.contains('ادخار')) {
-      loadingStep = 'أعد جدولة بنود الميزانية وتوزيع الفائض والادخار...';
-    } else if (lower.contains('توقع') || lower.contains('forecast')) {
-      loadingStep = 'أشغل محرك التوقعات المالية ومحاكاة نهاية الشهر...';
+    if (lower.contains('قرض') ||
+        lower.contains('تمويل') ||
+        lower.contains('loan')) {
+      loadingStep = language == 'ar'
+          ? 'جاري فحص سيناريو التمويل عبر الخادم...'
+          : 'Evaluating loan scenario with the server...';
+    } else if (lower.contains('اشتري') ||
+        lower.contains('شراء') ||
+        lower.contains('جوال') ||
+        lower.contains('buy')) {
+      loadingStep = language == 'ar'
+          ? 'جاري اختبار جدوى الشراء عبر الخادم...'
+          : 'Testing purchase feasibility with the server...';
+    } else if (lower.contains('التزام') ||
+        lower.contains('فواتير') ||
+        lower.contains('قسط')) {
+      loadingStep = language == 'ar'
+          ? 'جاري مراجعة جدول الالتزامات عبر الخادم...'
+          : 'Checking commitments schedule with the server...';
     }
 
     state = state.copyWith(
@@ -177,16 +201,21 @@ class AIChatNotifier extends StateNotifier<AIChatState> {
         conversationId: state.conversationId,
         language: language,
       );
+      if (!mounted) return;
       state = state.copyWith(
         messages: [...state.messages, reply],
         isLoading: false,
         currentLoadingStep: null,
+        errorMessage: null,
       );
-    } catch (e) {
+    } catch (_) {
+      if (!mounted) return;
       state = state.copyWith(
         isLoading: false,
         currentLoadingStep: null,
-        errorMessage: e.toString(),
+        errorMessage: language == 'ar'
+            ? 'المستشار المالي غير متاح حالياً. تعذر جلب رد مكتمل من الخادم.'
+            : 'Financial advisor is currently unavailable. Could not load a complete response from the server.',
       );
     }
   }
@@ -194,14 +223,15 @@ class AIChatNotifier extends StateNotifier<AIChatState> {
   void reset() {
     state = state.copyWith(
       messages: [_initialGreeting],
-      conversationId: null,
+      clearConversationId: true,
       errorMessage: null,
       currentLoadingStep: null,
     );
   }
 }
 
-final aiChatProvider = StateNotifierProvider<AIChatNotifier, AIChatState>((ref) {
+final aiChatProvider =
+    StateNotifierProvider<AIChatNotifier, AIChatState>((ref) {
   final service = ref.watch(aiServiceProvider);
   return AIChatNotifier(service);
 });
@@ -215,6 +245,7 @@ class LoanScenarioState {
   final int durationMonths;
   final LoanScenarioResultModel? result;
   final bool isLoading;
+  final String? errorMessage;
 
   LoanScenarioState({
     this.loanAmount = 50000.0,
@@ -222,6 +253,7 @@ class LoanScenarioState {
     this.durationMonths = 36,
     this.result,
     this.isLoading = false,
+    this.errorMessage,
   });
 
   LoanScenarioState copyWith({
@@ -229,14 +261,17 @@ class LoanScenarioState {
     double? annualRate,
     int? durationMonths,
     LoanScenarioResultModel? result,
+    bool clearResult = false,
     bool? isLoading,
+    String? errorMessage,
   }) {
     return LoanScenarioState(
       loanAmount: loanAmount ?? this.loanAmount,
       annualRate: annualRate ?? this.annualRate,
       durationMonths: durationMonths ?? this.durationMonths,
-      result: result ?? this.result,
+      result: clearResult ? null : (result ?? this.result),
       isLoading: isLoading ?? this.isLoading,
+      errorMessage: errorMessage,
     );
   }
 }
@@ -258,6 +293,7 @@ class LoanScenarioNotifier extends StateNotifier<LoanScenarioState> {
       annualRate: curRate,
       durationMonths: curDuration,
       isLoading: true,
+      errorMessage: null,
     );
 
     try {
@@ -267,15 +303,24 @@ class LoanScenarioNotifier extends StateNotifier<LoanScenarioState> {
         durationMonths: curDuration,
       );
       if (!mounted) return;
-      state = state.copyWith(result: res, isLoading: false);
+      state = state.copyWith(
+        result: res,
+        isLoading: false,
+        errorMessage: null,
+      );
     } catch (_) {
       if (!mounted) return;
-      state = state.copyWith(isLoading: false);
+      state = state.copyWith(
+        clearResult: true,
+        isLoading: false,
+        errorMessage: 'unavailable',
+      );
     }
   }
 }
 
-final loanScenarioProvider = StateNotifierProvider<LoanScenarioNotifier, LoanScenarioState>((ref) {
+final loanScenarioProvider =
+    StateNotifierProvider<LoanScenarioNotifier, LoanScenarioState>((ref) {
   final service = ref.watch(aiServiceProvider);
   return LoanScenarioNotifier(service);
 });
@@ -288,25 +333,30 @@ class WhatIfState {
   final double amount;
   final WhatIfResultModel? result;
   final bool isLoading;
+  final String? errorMessage;
 
   WhatIfState({
     this.scenarioType = 'MajorPurchase',
     this.amount = 4500.0,
     this.result,
     this.isLoading = false,
+    this.errorMessage,
   });
 
   WhatIfState copyWith({
     String? scenarioType,
     double? amount,
     WhatIfResultModel? result,
+    bool clearResult = false,
     bool? isLoading,
+    String? errorMessage,
   }) {
     return WhatIfState(
       scenarioType: scenarioType ?? this.scenarioType,
       amount: amount ?? this.amount,
-      result: result ?? this.result,
+      result: clearResult ? null : (result ?? this.result),
       isLoading: isLoading ?? this.isLoading,
+      errorMessage: errorMessage,
     );
   }
 }
@@ -322,19 +372,33 @@ class WhatIfNotifier extends StateNotifier<WhatIfState> {
     final curType = type ?? state.scenarioType;
     final curAmount = amount ?? state.amount;
 
-    state = state.copyWith(scenarioType: curType, amount: curAmount, isLoading: true);
+    state = state.copyWith(
+      scenarioType: curType,
+      amount: curAmount,
+      isLoading: true,
+      errorMessage: null,
+    );
     try {
       final res = await _service.simulateWhatIf(curType, curAmount);
       if (!mounted) return;
-      state = state.copyWith(result: res, isLoading: false);
+      state = state.copyWith(
+        result: res,
+        isLoading: false,
+        errorMessage: null,
+      );
     } catch (_) {
       if (!mounted) return;
-      state = state.copyWith(isLoading: false);
+      state = state.copyWith(
+        clearResult: true,
+        isLoading: false,
+        errorMessage: 'unavailable',
+      );
     }
   }
 }
 
-final whatIfProvider = StateNotifierProvider<WhatIfNotifier, WhatIfState>((ref) {
+final whatIfProvider =
+    StateNotifierProvider<WhatIfNotifier, WhatIfState>((ref) {
   final service = ref.watch(aiServiceProvider);
   return WhatIfNotifier(service);
 });
