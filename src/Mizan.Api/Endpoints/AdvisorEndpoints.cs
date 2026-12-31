@@ -14,10 +14,15 @@ internal static class AdvisorEndpoints
         // -----------------------------------------------------------------------------
         // AI Chat & Conversations (Section 122)
         // -----------------------------------------------------------------------------
-        routes.MapPost("/api/ai/chat", async (AIChatRequest req, IAIChatService chatService, ClaimsPrincipal principal) =>
+        routes.MapPost("/api/ai/chat", async (AIChatRequest req, IAIChatService chatService, MizanDbContext db, ClaimsPrincipal principal) =>
         {
             var userIdClaim = principal.FindFirst(ClaimTypes.NameIdentifier)?.Value;
             if (!Guid.TryParse(userIdClaim, out var userId)) return Results.Unauthorized();
+
+            if (!await db.Users.AnyAsync(u => u.Id == userId && u.AiChatEnabled)) return Results.Forbid();
+            if (req.ConversationId is Guid conversationId &&
+                !await db.AIConversations.AnyAsync(c => c.Id == conversationId && c.UserId == userId))
+                return Results.NotFound();
 
             var response = await chatService.ProcessChatAsync(userId, req);
             return Results.Ok(response);

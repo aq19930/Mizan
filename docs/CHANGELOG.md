@@ -23,3 +23,6 @@ Phase 0 reference results were 85 Flutter tests, clean Dart analysis and success
 
 ## 2026-12-30 · 1.15
 DB-03, FIN-015, FIN-016 and FIN-017 addressed on phase1/retest-fixes. Independent retest pending. See API_CONTRACT and DATABASE_SCHEMA.
+
+## 2026-12-31 · 1.16
+Manual retry receipts, persisted sessions and preferences, isolated request limits, category validation, calendar boundaries, dashboard totals, removal of synthetic account figures and SQL script guard. See API_CONTRACT, INTEGRATION and DATABASE_SCHEMA. Independent review and financial policy decisions pending.

@@ -33,7 +33,8 @@ public class FinancialContextService : IFinancialContextService
         string currency = wallet?.Currency ?? "SAR";
 
         // 2. Monthly Transactions & Spending Breakdown
-        var startOfMonth = new DateTime(currentDate.Year, currentDate.Month, 1);
+        currentDate = currentDate.AddHours(3);
+        var startOfMonth = new DateTime(currentDate.Year, currentDate.Month, 1, 0, 0, 0, DateTimeKind.Utc).AddHours(-3);
         var endOfMonth = startOfMonth.AddMonths(1).AddTicks(-1);
 
         var monthTransactions = await _db.Transactions
@@ -44,20 +45,6 @@ public class FinancialContextService : IFinancialContextService
         decimal monthlyIncome = monthTransactions
             .Where(t => t.Direction == TransactionDirection.In)
             .Sum(t => t.Amount);
-
-        // Fallback to salary rule if no transactions in month yet
-        if (monthlyIncome <= 0)
-        {
-            var incomeRule = await _db.IncomeRules.FirstOrDefaultAsync(r => r.UserId == userId);
-            if (incomeRule != null)
-            {
-                monthlyIncome = incomeRule.MinAmount;
-            }
-            else
-            {
-                monthlyIncome = 6960.45m; // Sensible Saudi baseline
-            }
-        }
 
         decimal monthlySpending = monthTransactions
             .Where(t => t.Direction == TransactionDirection.Out)
@@ -72,14 +59,6 @@ public class FinancialContextService : IFinancialContextService
             .GroupBy(t => t.Category!.NameAr)
             .ToDictionary(g => g.Key, g => g.Sum(t => t.Amount));
 
-        if (!categories.Any())
-        {
-            categories["مطاعم ومشروبات"] = monthlySpending * 0.35m;
-            categories["تسوق"] = monthlySpending * 0.25m;
-            categories["مواصلات"] = monthlySpending * 0.15m;
-            categories["فواتير"] = monthlySpending * 0.25m;
-        }
-
         // 3. Commitments
         var activeCommitments = await _db.FinancialCommitments
             .Where(c => c.UserId == userId && (c.Status == CommitmentStatus.Active || c.Status == CommitmentStatus.Upcoming))
@@ -88,29 +67,22 @@ public class FinancialContextService : IFinancialContextService
         decimal monthlyCommitments = activeCommitments.Sum(c => c.Amount);
 
         decimal upcomingCommitments = activeCommitments
-            .Where(c => c.NextDueDate >= currentDate && c.NextDueDate <= endOfMonth)
+            .Where(c => !c.IsPaid && c.NextDueDate >= currentDate.Date)
             .Sum(c => c.Amount);
-
-        // If no commitments in DB, fallback to typical commitments
-        if (monthlyCommitments <= 0)
-        {
-            monthlyCommitments = 2150m;
-            upcomingCommitments = 1421.35m;
-        }
 
         // 4. Budget & Reserves
         var budget = await _db.Budgets
             .Where(b => b.UserId == userId && b.Month == currentDate.Month && b.Year == currentDate.Year)
             .FirstOrDefaultAsync();
 
-        decimal totalBudget = budget?.Amount ?? (monthlyIncome * 0.60m);
+        decimal totalBudget = budget?.Amount ?? 0m;
         decimal remainingBudget = Math.Max(0m, totalBudget - monthlySpending);
 
         int daysInMonth = DateTime.DaysInMonth(currentDate.Year, currentDate.Month);
         int daysRemaining = Math.Max(1, daysInMonth - currentDate.Day);
 
-        decimal savingsReserve = Math.Round(monthlyIncome * 0.15m, 2);
-        decimal emergencyReserve = Math.Round(monthlyIncome * 0.08m, 2);
+        decimal savingsReserve = 0m;
+        decimal emergencyReserve = 0m;
 
         decimal availableToSpend = Math.Max(0m, currentBalance - upcomingCommitments - savingsReserve - emergencyReserve);
         double commitmentRatio = monthlyIncome > 0 ? (double)(monthlyCommitments / monthlyIncome) : 0.0;
@@ -146,6 +118,7 @@ public class CommitmentScheduleService : ICommitmentScheduleService
 
     public async Task<CommitmentScheduleResult> GetScheduleAsync(Guid userId, int months, DateTime currentDate)
     {
+        currentDate = currentDate.AddHours(3);
         months = Math.Clamp(months, 1, 12);
         var activeCommitments = await _db.FinancialCommitments
             .Where(c => c.UserId == userId && (c.Status == CommitmentStatus.Active || c.Status == CommitmentStatus.Upcoming))
@@ -196,22 +169,6 @@ public class CommitmentScheduleService : ICommitmentScheduleService
                         c.Status.ToString(),
                         12
                     ));
-                }
-            }
-
-            // Fallback default demonstration commitments if user has no DB entries
-            if (!items.Any())
-            {
-                items.Add(new ScheduledCommitmentItemDto(Guid.NewGuid(), "قسط السيارة", "Car Installment", "Auto", 1250m, targetMonth.AddDays(27 - targetMonth.Day), "Monthly", "Upcoming", 24));
-                items.Add(new ScheduledCommitmentItemDto(Guid.NewGuid(), "زين", "Zain Bill", "Bills", 171.35m, targetMonth.AddDays(28 - targetMonth.Day), "Monthly", "Upcoming", 12));
-                items.Add(new ScheduledCommitmentItemDto(Guid.NewGuid(), "الإنترنت المنزلي", "Home Internet", "Bills", 305m, targetMonth.AddDays(30 - targetMonth.Day), "Monthly", "Upcoming", 12));
-                monthTotal = 1726.35m;
-
-                // Make month 4 (e.g. January or 4 months out) a heavy month (Annual Rent 24,000 SAR)
-                if (i == 3)
-                {
-                    items.Add(new ScheduledCommitmentItemDto(Guid.NewGuid(), "إيجار السكن السنوي", "Annual Rent", "Housing", 24000m, targetMonth.AddDays(1 - targetMonth.Day), "Annual", "Scheduled", 1));
-                    monthTotal += 24000m;
                 }
             }
 

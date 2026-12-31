@@ -24,7 +24,7 @@ public class JwtTokenService : IJwtTokenService
     public static string Version(User user, string key) => Convert.ToHexString(
         HMACSHA256.HashData(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(user.PasswordHash)));
 
-    public string GenerateAccessToken(User user)
+    public string GenerateAccessToken(User user, Guid sessionId)
     {
         var tokenHandler = new JwtSecurityTokenHandler();
         var key = Encoding.UTF8.GetBytes(_secretKey);
@@ -32,6 +32,7 @@ public class JwtTokenService : IJwtTokenService
         var claims = new List<Claim>
         {
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
+            new Claim("session_id", sessionId.ToString()),
             new Claim("version", Version(user, _secretKey)),
             new Claim(ClaimTypes.Email, user.Email),
             new Claim(ClaimTypes.Name, user.FullName),

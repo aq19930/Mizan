@@ -43,3 +43,7 @@ The new filtered unique index covers (UserId, RawMessageHash) for non-null hashe
 ## Phase 1.15
 LedgerIntegrity explicitly enables QUOTED_IDENTIFIER before creating the filtered index in SQL Server scripts. Regenerate pending scripts from this revision. No additional migration or data rewrite is required for completed installations.
 The API derives a stable initial wallet key from the authenticated owner only when a wallet is missing. The primary key serializes competing inserts. This does not constrain future additional wallets or merge existing duplicates. All writers must use the updated implementation before relying on this behavior.
+
+## Phase 1.16 · Stabilization
+
+The third SQL Server migration adds ManualReceipts (composite owner and reference key), DeviceSessions (unique digest, concurrency check and expiry), and Preferences (owner key). Transaction, receipt and balance writes share one EF save. Receipts survive transaction deletion. Legacy rows have no backfilled receipts. No historic balances or duplicate wallets are changed. SQL Server deployment requires a reviewed migration and restore rehearsal before updating API instances. PostgreSQL parity remains unverified.

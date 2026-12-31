@@ -114,3 +114,10 @@ Public means no JWT required. Auth routes validate credentials, tickets or codes
 ## Phase 1.15
 - POST /api/commitments/{id}/mark-paid returns 409 if another occurrence already uses the owned transaction. A recurring calendar schedule retains the original due day, clamping only in months that lack that day. Weekly intervals remain seven days.
 - Racing first POST /api/wallets calls share a bootstrap key. A concurrent loser can receive 409 and should reload wallets before acting. Detected postings retry against the winner. A client must retain its message hash across retries.
+
+## Phase 1.16 · stabilization candidate
+
+- POST /api/transactions accepts a stable referenceNumber per manual draft (trimmed, maximum 256 characters). Keep the original transactionDate, wallet, merchant, category, amount, currency, type and notes for a retry. The same owner and identical draft return the stored transaction. A conflicting or deleted receipted draft returns 409. Refresh and reconcile before submitting a changed draft. Missing or blank references provide no retry guarantee.
+- Settings persist per owner. Disabled classification or chat returns 403. Unknown or foreign chat references return 404. Daily summaries and bill reminders follow saved preferences. Delivery is unconfirmed until a real transport succeeds.
+- New access tokens require a live device session. Logout revokes that session. Refresh rotates the secret within an absolute 30-day session. Pre-migration clients must log in again. Readiness checks include the three new tables.
+- Send calendar dates as midnight UTC for the chosen Riyadh calendar day. Legacy 21:00Z midnight inputs are normalized to the next UTC date at midnight. Transaction timestamps represent instants. Dashboard category totals include all returned categories, with no top-five cutoff.

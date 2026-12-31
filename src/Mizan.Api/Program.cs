@@ -1,3 +1,4 @@
+using System.Threading.RateLimiting;
 using Mizan.Api.Endpoints;
 using System.Security.Claims;
 using System.Text;
@@ -15,6 +16,8 @@ using Mizan.Infrastructure.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSingleton<AuthTickets>();
+// EF update exceptions can contain duplicate key values (including email addresses).
+builder.Logging.AddFilter("Microsoft.EntityFrameworkCore.Update", LogLevel.Critical);
 
 // Dynamic Port binding for Cloud Run (8080) and Render (10000)
 var portStr = Environment.GetEnvironmentVariable("PORT") ?? "8080";
@@ -33,8 +36,9 @@ builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownIPNetworks.Clear();
-    options.KnownProxies.Clear();
+    // Only trust proxy hops explicitly configured by the operator.
+    if (System.Net.IPAddress.TryParse(builder.Configuration["Proxy:TrustedAddress"], out var proxy))
+        options.KnownProxies.Add(proxy);
 });
 
 builder.Services.AddOpenApi();
@@ -140,6 +144,8 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             OnTokenValidated = async ctx => {
                 var db = ctx.HttpContext.RequestServices.GetRequiredService<MizanDbContext>();
                 if (!Guid.TryParse(ctx.Principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var id)
+                    || !Guid.TryParse(ctx.Principal?.FindFirst("session_id")?.Value, out var sid)
+                    || !await db.DeviceSessions.AnyAsync(s => s.Id == sid && s.UserId == id && s.ExpiresAt > DateTime.UtcNow)
                     || await db.Users.FindAsync(id) is not User user
                     || ctx.Principal?.FindFirst("version")?.Value != JwtTokenService.Version(user, jwtKey))
                     ctx.Fail("Session expired");
@@ -161,25 +167,23 @@ builder.Services.AddAuthorization();
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.AddFixedWindowLimiter("auth-policy", opt =>
-    {
-        opt.Window = TimeSpan.FromMinutes(1);
-        opt.PermitLimit = 20;
-        opt.QueueLimit = 0;
-    });
-    options.AddFixedWindowLimiter("ai-policy", opt =>
-    {
-        opt.Window = TimeSpan.FromMinutes(1);
-        opt.PermitLimit = 30;
-        opt.QueueLimit = 0;
-    });
+    static string Client(HttpContext context) =>
+        context.Connection.RemoteIpAddress?.MapToIPv6().ToString() ?? context.Connection.Id;
+    options.AddPolicy("auth-policy", context =>
+        RateLimitPartition.GetFixedWindowLimiter(Client(context), _ => new FixedWindowRateLimiterOptions
+        { Window = TimeSpan.FromMinutes(1), PermitLimit = 20, QueueLimit = 0 }));
+    options.AddPolicy("ai-policy", context =>
+        RateLimitPartition.GetFixedWindowLimiter(context.User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? Client(context),
+            _ => new FixedWindowRateLimiterOptions
+            { Window = TimeSpan.FromMinutes(1), PermitLimit = 30, QueueLimit = 0 }));
 });
 
 builder.Services.AddCors(options =>
 {
-    options.AddPolicy("AllowAll", policy =>
+    options.AddPolicy("ClientOrigins", policy =>
     {
-        policy.AllowAnyOrigin()
+        var origins = builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? [];
+        policy.WithOrigins(origins)
               .AllowAnyHeader()
               .AllowAnyMethod();
     });
@@ -264,9 +268,9 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();
 }
 
-app.UseCors("AllowAll");
-app.UseRateLimiter();
+app.UseCors("ClientOrigins");
 app.UseAuthentication();
+app.UseRateLimiter();
 app.UseAuthorization();
 
 app.MapSystemEndpoints();

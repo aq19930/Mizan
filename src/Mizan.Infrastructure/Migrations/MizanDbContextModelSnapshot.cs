@@ -288,6 +288,38 @@ namespace Mizan.Infrastructure.Migrations
                     b.ToTable("DailySummaries");
                 });
 
+            modelBuilder.Entity("Mizan.Domain.Entities.DeviceSession", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("PasswordVersion")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("TokenDigest")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TokenDigest")
+                        .IsUnique();
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("DeviceSessions");
+                });
+
             modelBuilder.Entity("Mizan.Domain.Entities.FinancialAccount", b =>
                 {
                     b.Property<Guid>("Id")
@@ -465,6 +497,23 @@ namespace Mizan.Infrastructure.Migrations
                     b.HasIndex("UserId");
 
                     b.ToTable("IncomeRules");
+                });
+
+            modelBuilder.Entity("Mizan.Domain.Entities.ManualReceipt", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Reference")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<Guid>("TransactionId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("UserId", "Reference");
+
+                    b.ToTable("ManualReceipts");
                 });
 
             modelBuilder.Entity("Mizan.Domain.Entities.MerchantRule", b =>
@@ -752,6 +801,35 @@ namespace Mizan.Infrastructure.Migrations
                     b.ToTable("UserDeviceTokens");
                 });
 
+            modelBuilder.Entity("Mizan.Domain.Entities.UserPreferences", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("NotificationBillReminders")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("NotificationBudgetWarnings")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("NotificationDailySummary")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("NotificationTransactions")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("SmartDetectionEnabled")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("ThemeMode")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("Preferences");
+                });
+
             modelBuilder.Entity("Mizan.Domain.Entities.Wallet", b =>
                 {
                     b.Property<Guid>("Id")
@@ -848,6 +926,15 @@ namespace Mizan.Infrastructure.Migrations
                     b.Navigation("Commitment");
                 });
 
+            modelBuilder.Entity("Mizan.Domain.Entities.DeviceSession", b =>
+                {
+                    b.HasOne("Mizan.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("Mizan.Domain.Entities.FinancialAccount", b =>
                 {
                     b.HasOne("Mizan.Domain.Entities.User", "User")
@@ -879,6 +966,15 @@ namespace Mizan.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Mizan.Domain.Entities.ManualReceipt", b =>
+                {
+                    b.HasOne("Mizan.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Mizan.Domain.Entities.Transaction", b =>
@@ -921,6 +1017,15 @@ namespace Mizan.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Mizan.Domain.Entities.UserPreferences", b =>
+                {
+                    b.HasOne("Mizan.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Mizan.Domain.Entities.Wallet", b =>

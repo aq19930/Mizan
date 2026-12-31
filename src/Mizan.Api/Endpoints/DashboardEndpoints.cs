@@ -24,7 +24,7 @@ internal static class DashboardEndpoints
             var userId = EndpointUser.GetUserId(principal);
             if (userId == null) return Results.Unauthorized();
 
-            var now = DateTime.UtcNow;
+            var now = DateTime.UtcNow.AddHours(3);
             var todayStart = now.Date;
 
             var wallets = await db.Wallets.Where(w => w.UserId == userId.Value).ToListAsync();
@@ -41,12 +41,12 @@ internal static class DashboardEndpoints
                 .ToListAsync();
 
             var spentToday = transactions
-                .Where(t => t.TransactionDate >= todayStart && t.TransactionType == TransactionType.Purchase)
+                .Where(t => t.TransactionDate >= todayStart.AddHours(-3) && t.TransactionDate < todayStart.AddHours(21) && t.TransactionType == TransactionType.Purchase)
                 .Sum(t => t.Amount);
 
             var currentMonthExpenses = transactions
-                .Where(t => t.TransactionDate.Month == now.Month &&
-                            t.TransactionDate.Year == now.Year &&
+                .Where(t => t.TransactionDate.AddHours(3).Month == now.Month &&
+                            t.TransactionDate.AddHours(3).Year == now.Year &&
                             t.TransactionType == TransactionType.Purchase)
                 .ToList();
 
@@ -101,7 +101,8 @@ internal static class DashboardEndpoints
                     t.IsVerified,
                     t.Notes,
                     t.ReferenceNumber,
-                    t.CreatedAt
+                    t.CreatedAt, Fee: t.Fee, TotalDebit: t.TotalDebit, TotalCredit: t.TotalCredit,
+                    Direction: t.Direction.ToString().ToUpperInvariant()
                 )).ToList();
 
             var spendingByCategory = currentMonthExpenses
@@ -116,7 +117,6 @@ internal static class DashboardEndpoints
                     totalSpentMonth > 0 ? (double)(g.Sum(t => t.Amount) / totalSpentMonth * 100) : 0
                 ))
                 .OrderByDescending(c => c.SpentAmount)
-                .Take(5)
                 .ToList();
 
             var dailyLimit = budgetReport.RecommendedDailyLimit;

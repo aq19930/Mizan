@@ -9,6 +9,27 @@ namespace Mizan.Api.Endpoints;
 
 internal static class IdentityEndpoints
 {
+    private static async Task<IResult> IssueSession(MizanDbContext db, IJwtTokenService jwt, User user, DeviceSession? session = null)
+    {
+        var refresh = jwt.GenerateRefreshToken();
+        if (session == null)
+        {
+            session = new DeviceSession
+            {
+                UserId = user.Id, TokenDigest = AuthTickets.Digest(refresh),
+                PasswordVersion = AuthTickets.Digest(user.PasswordHash),
+                ExpiresAt = DateTime.UtcNow.AddDays(30)
+            };
+            db.DeviceSessions.Add(session);
+        }
+        else session.TokenDigest = AuthTickets.Digest(refresh);
+
+        try { await db.SaveChangesAsync(); }
+        catch (DbUpdateConcurrencyException) { return Results.Unauthorized(); }
+        return Results.Ok(new AuthResponse(jwt.GenerateAccessToken(user, session.Id), refresh,
+            900, user.Id, user.Email, user.FullName));
+    }
+
     internal static void MapIdentityEndpoints(this IEndpointRouteBuilder routes)
     {
         // -----------------------------------------------------------------------------
@@ -18,7 +39,7 @@ internal static class IdentityEndpoints
             RegisterRequest req,
             MizanDbContext db,
             IPasswordHasher hasher,
-            IJwtTokenService jwt, AuthTickets tickets) =>
+            IJwtTokenService jwt) =>
         {
             if (string.IsNullOrWhiteSpace(req.FullName) || req.FullName.Trim().Length < 2)
                 return Results.BadRequest(new { error = "Full name must be at least 2 characters." });
@@ -29,7 +50,7 @@ internal static class IdentityEndpoints
             if (string.IsNullOrWhiteSpace(req.Password) || req.Password.Length < 8)
                 return Results.BadRequest(new { error = "Password must be at least 8 characters long." });
 
-            if (await db.Users.AnyAsync(u => u.Email.ToLower() == req.Email.ToLower()))
+            if (await db.Users.AnyAsync(u => u.Email.ToLower() == req.Email.Trim().ToLower()))
                 return Results.Conflict(new { error = "An account with this email already exists." });
 
             var user = new User
@@ -53,48 +74,53 @@ internal static class IdentityEndpoints
 
             user.Wallets.Add(defaultWallet);
             db.Users.Add(user);
-            await db.SaveChangesAsync();
-
-            var token = jwt.GenerateAccessToken(user);
-            var refreshToken = jwt.GenerateRefreshToken();
-            tickets.Issue("session", refreshToken, user, TimeSpan.FromDays(30));
-
-            return Results.Ok(new AuthResponse(token, refreshToken, 900, user.Id, user.Email, user.FullName));
+            try { return await IssueSession(db, jwt, user); }
+            catch (DbUpdateException)
+            {
+                if (await db.Users.AnyAsync(u => u.Email == user.Email))
+                    return Results.Conflict(new { error = "An account with this email already exists." });
+                throw;
+            }
         }).RequireRateLimiting("auth-policy");
 
         routes.MapPost("/api/auth/login", async (
             LoginRequest req,
             MizanDbContext db,
             IPasswordHasher hasher,
-            IJwtTokenService jwt, AuthTickets tickets) =>
+            IJwtTokenService jwt) =>
         {
             var user = await db.Users.FirstOrDefaultAsync(u => u.Email.ToLower() == req.Email.ToLower());
             if (user == null || !hasher.VerifyPassword(req.Password, user.PasswordHash))
                 return Results.Unauthorized();
 
             user.LastLoginAt = DateTime.UtcNow;
-            await db.SaveChangesAsync();
-
-            var token = jwt.GenerateAccessToken(user);
-            var refreshToken = jwt.GenerateRefreshToken();
-            tickets.Issue("session", refreshToken, user, TimeSpan.FromDays(30));
-
-            return Results.Ok(new AuthResponse(token, refreshToken, 900, user.Id, user.Email, user.FullName));
+            return await IssueSession(db, jwt, user);
         }).RequireRateLimiting("auth-policy");
 
-        routes.MapPost("/api/auth/refresh", async (RefreshTokenRequest req, AuthTickets tickets, MizanDbContext db, IJwtTokenService jwt) =>
+        routes.MapPost("/api/auth/refresh", async (RefreshTokenRequest req, MizanDbContext db, IJwtTokenService jwt) =>
         {
-            if (tickets.Redeem("session", req.RefreshToken) is not { } t ||
-                await db.Users.FindAsync(t.Owner) is not User user || AuthTickets.Digest(user.PasswordHash) != t.Version)
+            if (string.IsNullOrWhiteSpace(req.RefreshToken) || req.RefreshToken.Length > 256)
                 return Results.Unauthorized();
-            var next = jwt.GenerateRefreshToken();
-            tickets.Issue("session", next, user, TimeSpan.FromDays(30));
-            return Results.Ok(new AuthResponse(jwt.GenerateAccessToken(user), next, 900, user.Id, user.Email, user.FullName));
+            var digest = AuthTickets.Digest(req.RefreshToken);
+            var session = await db.DeviceSessions.SingleOrDefaultAsync(s => s.TokenDigest == digest);
+            if (session == null || session.ExpiresAt <= DateTime.UtcNow ||
+                await db.Users.FindAsync(session.UserId) is not User user ||
+                session.PasswordVersion != AuthTickets.Digest(user.PasswordHash))
+                return Results.Unauthorized();
+            return await IssueSession(db, jwt, user, session);
         }).RequireRateLimiting("auth-policy");
 
-        routes.MapPost("/api/auth/logout", (RefreshTokenRequest req, AuthTickets tickets) =>
+        routes.MapPost("/api/auth/logout", async (RefreshTokenRequest req, MizanDbContext db) =>
         {
-            tickets.Redeem("session", req.RefreshToken);
+            if (string.IsNullOrWhiteSpace(req.RefreshToken) || req.RefreshToken.Length > 256)
+                return Results.NoContent();
+            var digest = AuthTickets.Digest(req.RefreshToken);
+            var session = await db.DeviceSessions.SingleOrDefaultAsync(s => s.TokenDigest == digest);
+            if (session != null)
+            {
+                db.DeviceSessions.Remove(session);
+                await db.SaveChangesAsync();
+            }
             return Results.NoContent();
         }).RequireRateLimiting("auth-policy");
 

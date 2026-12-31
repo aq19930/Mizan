@@ -67,6 +67,12 @@ internal static class CommitmentEndpoints
         _ => CommitmentPriority.Medium
     };
 
+    // Calendar labels use UTC midnight. Older clients sent Riyadh midnight as 21:00Z.
+    private static DateTime CalendarDate(DateTime value) =>
+        value.Kind == DateTimeKind.Utc && value.TimeOfDay == TimeSpan.FromHours(21)
+            ? value.AddHours(3)
+            : DateTime.SpecifyKind(value, DateTimeKind.Utc);
+
     static DateTime CalculateNextDueDate(DateTime currentDue, CommitmentFrequency frequency, int originalDay)
     {
         if (frequency == CommitmentFrequency.Weekly) return currentDue.AddDays(7);
@@ -162,10 +168,10 @@ internal static class CommitmentEndpoints
                 Amount = req.Amount,
                 Currency = req.Currency ?? "SAR",
                 Frequency = frequency,
-                StartDate = req.StartDate,
-                DueDate = req.DueDate,
-                NextDueDate = req.DueDate,
-                EndDate = req.EndDate,
+                StartDate = CalendarDate(req.StartDate),
+                DueDate = CalendarDate(req.DueDate),
+                NextDueDate = CalendarDate(req.DueDate),
+                EndDate = req.EndDate.HasValue ? CalendarDate(req.EndDate.Value) : null,
                 IsRecurring = req.IsRecurring,
                 AutoRenew = req.AutoRenew,
                 Priority = priority,
@@ -183,7 +189,7 @@ internal static class CommitmentEndpoints
             var occurrence = new CommitmentOccurrence
             {
                 CommitmentId = commitment.Id,
-                ExpectedDate = req.DueDate,
+                ExpectedDate = CalendarDate(req.DueDate),
                 ExpectedAmount = req.Amount,
                 Status = OccurrenceStatus.Pending
             };
@@ -227,10 +233,10 @@ internal static class CommitmentEndpoints
             if (req.Frequency != null) commitment.Frequency = ParseCommitmentFrequency(req.Frequency);
             if (req.DueDate.HasValue)
             {
-                commitment.DueDate = req.DueDate.Value;
-                commitment.NextDueDate = req.DueDate.Value;
+                commitment.DueDate = CalendarDate(req.DueDate.Value);
+                commitment.NextDueDate = CalendarDate(req.DueDate.Value);
             }
-            if (req.EndDate.HasValue) commitment.EndDate = req.EndDate.Value;
+            if (req.EndDate.HasValue) commitment.EndDate = CalendarDate(req.EndDate.Value);
             if (req.Priority != null) commitment.Priority = ParseCommitmentPriority(req.Priority);
             if (req.PaymentMethod != null) commitment.PaymentMethod = req.PaymentMethod;
             if (req.Merchant != null) commitment.Merchant = req.Merchant;
@@ -366,7 +372,7 @@ internal static class CommitmentEndpoints
             var userId = EndpointUser.GetUserId(principal);
             if (userId == null) return Results.Unauthorized();
 
-            var now = DateTime.UtcNow.Date;
+            var now = DateTime.UtcNow.AddHours(3).Date;
             var list = await db.FinancialCommitments
                 .Include(c => c.Occurrences)
                 .Where(c => c.UserId == userId.Value && c.Status == CommitmentStatus.Active && !c.IsPaid)
@@ -382,7 +388,7 @@ internal static class CommitmentEndpoints
             if (userId == null) return Results.Unauthorized();
 
             var now = DateTime.UtcNow;
-            var today = now.Date;
+            var today = now.AddHours(3).Date;
             var weekFromNow = today.AddDays(7);
 
             var commitments = await db.FinancialCommitments

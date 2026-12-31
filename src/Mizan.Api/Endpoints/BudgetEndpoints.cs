@@ -25,7 +25,7 @@ internal static class BudgetEndpoints
             var userId = EndpointUser.GetUserId(principal);
             if (userId == null) return Results.Unauthorized();
 
-            var now = DateTime.UtcNow;
+            var now = DateTime.UtcNow.AddHours(3);
             var targetMonth = month ?? now.Month;
             var targetYear = year ?? now.Year;
 
@@ -36,8 +36,8 @@ internal static class BudgetEndpoints
 
             var transactions = await db.Transactions
                 .Where(t => t.UserId == userId.Value &&
-                            t.TransactionDate.Month == targetMonth &&
-                            t.TransactionDate.Year == targetYear &&
+                            t.TransactionDate.AddHours(3).Month == targetMonth &&
+                            t.TransactionDate.AddHours(3).Year == targetYear &&
                             t.TransactionType == TransactionType.Purchase)
                 .ToListAsync();
 
@@ -70,6 +70,10 @@ internal static class BudgetEndpoints
         {
             var userId = EndpointUser.GetUserId(principal);
             if (userId == null) return Results.Unauthorized();
+
+            if (req.CategoryId is Guid category && !await db.Categories.AnyAsync(c =>
+                c.Id == category && (c.UserId == null || c.UserId == userId.Value)))
+                return Results.BadRequest(new { error = "Invalid category." });
 
             var existing = await db.Budgets.FirstOrDefaultAsync(b =>
                 b.UserId == userId.Value &&

@@ -37,3 +37,7 @@ The mobile default points to a hosted endpoint. Override API_BASE_URL with an ap
 ## Handoff
 
 Attach task ID, commit, environment, test totals, unresolved warnings, compatibility impact and rollback plan. For release use the prior verified artifact and matching schema if rollback is needed. No deployment or live migration is authorized by a passing build. Prior deployment guides are historical where they conflict with the Phase 1 schema policy.
+
+## Stabilization runtime
+
+Configure Cors__Origins__0 and subsequent entries for allowed browser origins, plus Proxy__TrustedAddress for a trusted upstream IP when needed. Validate forwarding and partitioning in the target environment before rollout. Apply the reviewed Stabilization schema first. Keep signing configuration stable across restarts. Expect existing users to sign in again.

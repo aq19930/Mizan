@@ -70,6 +70,21 @@ public class ApiTests
                 (await client.PostAsJsonAsync(path, new { transactionId = Guid.NewGuid() })).StatusCode);
             (await client.PostAsJsonAsync(path, new { transactionId = posted.GetProperty("id").GetGuid() })).EnsureSuccessStatusCode();
             Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(path, new { })).StatusCode);
+            var manual = new { walletId = wallet.GetProperty("id").GetGuid(), transactionType = 0,
+                amount = 120.50m, currency = "SAR", merchant = "Synthetic", transactionDate = DateTime.UtcNow,
+                referenceNumber = "manual-retry-1" };
+            async Task<Guid> Submit()
+            {
+                var result = await client.PostAsJsonAsync("transactions", manual);
+                return (await result.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+            }
+            var saved = await Submit();
+            Assert.Equal(saved, await Submit());
+            Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync("transactions", manual with { amount = 125m })).StatusCode);
+            Assert.Equal(829.50m, Assert.Single((await client.GetFromJsonAsync<JsonElement[]>("wallets"))!).GetProperty("currentBalance").GetDecimal());
+            (await client.DeleteAsync($"transactions/{saved}")).EnsureSuccessStatusCode();
+            Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync("transactions", manual)).StatusCode);
+
             var due = new DateTime(2028, 1, 31, 12, 0, 0, DateTimeKind.Utc);
             var monthly = new { title="Rent", category="Housing", amount=100, currency="SAR",
                 frequency="Monthly", startDate=due, dueDate=due, isRecurring=true, autoRenew=false };

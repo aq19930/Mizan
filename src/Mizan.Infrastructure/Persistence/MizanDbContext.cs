@@ -9,6 +9,9 @@ public class MizanDbContext : DbContext
     {
     }
 
+    public DbSet<ManualReceipt> ManualReceipts => Set<ManualReceipt>();
+    public DbSet<DeviceSession> DeviceSessions => Set<DeviceSession>();
+    public DbSet<UserPreferences> Preferences => Set<UserPreferences>();
     public DbSet<User> Users => Set<User>();
     public DbSet<Wallet> Wallets => Set<Wallet>();
     public DbSet<Transaction> Transactions => Set<Transaction>();
@@ -29,10 +32,23 @@ public class MizanDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
 
+        modelBuilder.Entity<ManualReceipt>().Property(r => r.Reference).HasMaxLength(256);
+        modelBuilder.Entity<ManualReceipt>().HasKey(r => new { r.UserId, r.Reference });
+        modelBuilder.Entity<ManualReceipt>().HasOne<User>().WithMany().HasForeignKey(r => r.UserId);
+        modelBuilder.Entity<DeviceSession>().Property(s => s.TokenDigest).HasMaxLength(64).IsConcurrencyToken();
+        modelBuilder.Entity<DeviceSession>().HasIndex(s => s.TokenDigest).IsUnique();
+        modelBuilder.Entity<DeviceSession>().HasOne<User>().WithMany().HasForeignKey(s => s.UserId);
+        modelBuilder.Entity<UserPreferences>().HasKey(p => p.UserId);
+        modelBuilder.Entity<UserPreferences>().HasOne<User>().WithMany().HasForeignKey(p => p.UserId);
+
         // User indexes & configuration
         modelBuilder.Entity<User>()
             .HasIndex(u => u.Email)
             .IsUnique();
+
+        modelBuilder.Entity<Transaction>().Property(t => t.TransactionDate)
+            .HasConversion(v => v.Kind == DateTimeKind.Local ? v.ToUniversalTime() : DateTime.SpecifyKind(v, DateTimeKind.Utc),
+                v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
 
         // Transaction indexes and relations
         modelBuilder.Entity<Transaction>()

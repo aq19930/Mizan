@@ -226,6 +226,7 @@ internal static class AnalyticsEndpoints
 
         routes.MapGet("/api/analysis/cash-flow", async (
             string? range,
+            MizanDbContext db,
             IFinancialContextService contextSvc,
             ClaimsPrincipal principal) =>
         {
@@ -246,13 +247,16 @@ internal static class AnalyticsEndpoints
 
             var points = new List<CashFlowPointDto>();
             decimal runningBalance = ctx.CurrentBalance;
-            decimal dailySpend = ctx.AverageDailySpending > 0 ? ctx.AverageDailySpending : 120m;
+            decimal dailySpend = ctx.AverageDailySpending;
+            var scheduled = await db.FinancialCommitments.AsNoTracking()
+                .Where(c => c.UserId == userId && !c.IsPaid && c.Status == CommitmentStatus.Active)
+                .Select(c => new { c.NextDueDate, c.Amount }).ToListAsync();
 
             for (int i = 1; i <= days; i++)
             {
-                var targetDate = now.AddDays(i);
-                decimal income = (targetDate.Day == 27) ? ctx.MonthlyIncome : 0m;
-                decimal commitments = (targetDate.Day == 28) ? (ctx.UpcomingCommitments > 0 ? ctx.UpcomingCommitments : 1500m) : 0m;
+                var targetDate = now.AddHours(3).Date.AddDays(i);
+                decimal income = 0m;
+                decimal commitments = scheduled.Where(c => c.NextDueDate.Date == targetDate).Sum(c => c.Amount);
                 decimal spend = dailySpend;
 
                 runningBalance = runningBalance + income - commitments - spend;

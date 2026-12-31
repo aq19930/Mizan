@@ -621,7 +621,7 @@ public class FinancialPlanEngine : IFinancialPlanEngine
 {
     public FinancialPlanResult CalculateSalaryPlan(FinancialPlanRequest request, FinancialContextDto context)
     {
-        decimal income = request.CustomIncome ?? (context.MonthlyIncome > 0 ? context.MonthlyIncome : 6960.45m);
+        decimal income = request.CustomIncome ?? context.MonthlyIncome;
         decimal commitments = context.MonthlyCommitments > 0 ? context.MonthlyCommitments : 1671.35m;
         decimal savings = Math.Round(income * 0.15m, 0); // 15% savings
         decimal emergency = Math.Round(income * 0.07m, 0); // 7% emergency buffer

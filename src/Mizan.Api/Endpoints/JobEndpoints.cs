@@ -22,14 +22,16 @@ internal static class JobEndpoints
             var internalToken = context.Request.Headers["X-Internal-Token"].FirstOrDefault();
             var expectedToken = config["Jobs:InternalSecret"] ?? config["Internal:JobsToken"];
             if (string.IsNullOrWhiteSpace(expectedToken)) return Results.StatusCode(503);
-            if (string.IsNullOrEmpty(internalToken) || internalToken != expectedToken)
+            if (string.IsNullOrEmpty(internalToken) || !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                    System.Text.Encoding.UTF8.GetBytes(internalToken), System.Text.Encoding.UTF8.GetBytes(expectedToken)))
             {
                 return Results.Unauthorized();
             }
 
-            var today = DateTime.UtcNow.Date;
+            var today = DateTime.UtcNow.AddHours(3).Date.AddHours(-3);
             var usersWithTokens = await db.Users
                 .Include(u => u.DeviceTokens.Where(dt => dt.IsActive))
+                .Where(u => !db.Preferences.Any(p => p.UserId == u.Id && !p.NotificationDailySummary))
                 .Where(u => u.DeviceTokens.Any(dt => dt.IsActive))
                 .ToListAsync();
 
@@ -37,7 +39,7 @@ internal static class JobEndpoints
             foreach (var user in usersWithTokens)
             {
                 var dailySpent = await db.Transactions
-                    .Where(t => t.UserId == user.Id && t.TransactionDate >= today && t.Direction == TransactionDirection.Out)
+                    .Where(t => t.UserId == user.Id && t.TransactionDate >= today && t.TransactionDate < today.AddDays(1) && t.Direction == TransactionDirection.Out)
                     .SumAsync(t => (decimal?)t.Amount) ?? 0m;
 
                 var tokens = user.DeviceTokens.Where(dt => dt.IsActive).Select(dt => dt.Token).ToList();
@@ -67,17 +69,19 @@ internal static class JobEndpoints
             var internalToken = context.Request.Headers["X-Internal-Token"].FirstOrDefault();
             var expectedToken = config["Jobs:InternalSecret"] ?? config["Internal:JobsToken"];
             if (string.IsNullOrWhiteSpace(expectedToken)) return Results.StatusCode(503);
-            if (string.IsNullOrEmpty(internalToken) || internalToken != expectedToken)
+            if (string.IsNullOrEmpty(internalToken) || !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                    System.Text.Encoding.UTF8.GetBytes(internalToken), System.Text.Encoding.UTF8.GetBytes(expectedToken)))
             {
                 return Results.Unauthorized();
             }
 
             var upcomingWindow = DateTime.UtcNow.Date.AddDays(3);
-            var now = DateTime.UtcNow.Date;
+            var now = DateTime.UtcNow.AddHours(3).Date;
 
             var upcomingCommitments = await db.FinancialCommitments
                 .Include(c => c.User)
                     .ThenInclude(u => u!.DeviceTokens.Where(dt => dt.IsActive))
+                .Where(c => !db.Preferences.Any(p => p.UserId == c.UserId && !p.NotificationBillReminders))
                 .Where(c => c.Status == CommitmentStatus.Active && c.NextDueDate >= now && c.NextDueDate <= upcomingWindow)
                 .ToListAsync();
 

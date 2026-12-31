@@ -17,8 +17,13 @@ internal static class SystemEndpoints
         {
             try
             {
-                await db.Wallets.AsNoTracking().AnyAsync(ct);
-                await db.Transactions.AsNoTracking().AnyAsync(ct);
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                limit.CancelAfter(TimeSpan.FromSeconds(4));
+                await db.Wallets.AsNoTracking().AnyAsync(limit.Token);
+                await db.Transactions.AsNoTracking().AnyAsync(limit.Token);
+                await db.DeviceSessions.AnyAsync(limit.Token);
+                await db.Preferences.AnyAsync(limit.Token);
+                await db.ManualReceipts.AnyAsync(limit.Token);
                 return Results.Ok(new { status = "Ready" });
             }
             catch (Exception) when (!ct.IsCancellationRequested)
@@ -55,7 +60,7 @@ internal static class SystemEndpoints
         // -----------------------------------------------------------------------------
         routes.MapGet("/api/categories", async (MizanDbContext db) =>
         {
-            var categories = await db.Categories
+            var categories = await db.Categories.Where(c => c.UserId == null)
                 .OrderBy(c => c.NameAr)
                 .Select(c => new
                 {

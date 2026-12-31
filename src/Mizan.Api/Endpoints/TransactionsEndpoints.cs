@@ -43,7 +43,7 @@ internal static class TransactionsEndpoints
             if (categoryId.HasValue) query = query.Where(t => t.CategoryId == categoryId.Value);
             if (month.HasValue && year.HasValue)
             {
-                query = query.Where(t => t.TransactionDate.Month == month.Value && t.TransactionDate.Year == year.Value);
+                query = query.Where(t => t.TransactionDate.AddHours(3).Month == month.Value && t.TransactionDate.AddHours(3).Year == year.Value);
             }
 
             var list = await query
@@ -90,6 +90,43 @@ internal static class TransactionsEndpoints
 
             if (wallet == null) return Results.BadRequest(new { error = "Wallet not found." });
 
+            if (req.Amount <= 0 || string.IsNullOrWhiteSpace(req.Merchant) ||
+                !Enum.IsDefined(typeof(TransactionType), req.TransactionType) ||
+                req.TransactionType == (int)TransactionType.Unknown ||
+                !string.Equals(req.Currency ?? "SAR", wallet.Currency, StringComparison.OrdinalIgnoreCase))
+                return Results.BadRequest();
+
+            var reference = string.IsNullOrWhiteSpace(req.ReferenceNumber) ? null : req.ReferenceNumber.Trim();
+            if (reference?.Length > 256) return Results.BadRequest();
+
+            async Task<IResult?> ReplayAsync()
+            {
+                var receipt = await db.ManualReceipts.AsNoTracking()
+                    .SingleOrDefaultAsync(r => r.UserId == userId.Value && r.Reference == reference);
+                var candidates = db.Transactions.AsNoTracking().Where(t =>
+                    t.UserId == userId.Value && t.Source == TransactionSource.Manual);
+                // Recognize legacy drafts without rewriting their history.
+                var matches = await (receipt == null
+                    ? candidates.Where(t => t.ReferenceNumber == reference)
+                    : candidates.Where(t => t.Id == receipt.TransactionId)).Take(2).ToListAsync();
+                if (matches.Count == 0 && receipt == null) return null;
+                if (matches.Count != 1) return Results.Conflict();
+                var saved = matches[0];
+                if (saved.Amount != req.Amount || saved.WalletId != req.WalletId ||
+                    saved.Merchant != req.Merchant || saved.CategoryId != req.CategoryId ||
+                    saved.Notes != req.Notes || saved.TransactionType != (TransactionType)req.TransactionType ||
+                    saved.TransactionDate != req.TransactionDate ||
+                    !string.Equals(saved.Currency, req.Currency ?? "SAR", StringComparison.OrdinalIgnoreCase))
+                    return Results.Conflict();
+                return await RespondAsync(saved);
+            }
+
+            if (reference != null && await ReplayAsync() is { } previous) return previous;
+
+            if (req.CategoryId is Guid category && !await db.Categories.AnyAsync(c =>
+                c.Id == category && (c.UserId == null || c.UserId == userId.Value)))
+                return Results.BadRequest(new { error = "Invalid category." });
+
             var transaction = new Transaction
             {
                 UserId = userId.Value,
@@ -102,7 +139,7 @@ internal static class TransactionsEndpoints
                 CategoryId = req.CategoryId,
                 TransactionDate = req.TransactionDate,
                 Notes = req.Notes,
-                ReferenceNumber = req.ReferenceNumber,
+                ReferenceNumber = reference,
                 Source = TransactionSource.Manual,
                 Confidence = 1.0,
                 IsVerified = true,
@@ -115,39 +152,58 @@ internal static class TransactionsEndpoints
             wallet.CurrentBalance = balanceEngine.CalculateNewBalance(wallet.CurrentBalance, transaction.TransactionType, transaction.Amount);
             wallet.LastUpdated = DateTime.UtcNow;
 
-            await db.SaveChangesAsync();
+            if (reference != null)
+                db.ManualReceipts.Add(new ManualReceipt { UserId = userId.Value, Reference = reference, TransactionId = transaction.Id });
 
-            var category = req.CategoryId.HasValue ? await db.Categories.FindAsync(req.CategoryId.Value) : null;
+            try
+            {
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateException) when (reference != null)
+            {
+                db.ChangeTracker.Clear();
+                var replay = await ReplayAsync();
+                if (replay != null) return replay;
+                throw;
+            }
 
-            return Results.Ok(new TransactionResponse(
-                transaction.Id,
-                transaction.WalletId,
-                (int)transaction.TransactionType,
-                transaction.Amount,
-                transaction.Currency,
-                transaction.Merchant,
-                transaction.NormalizedMerchant,
-                transaction.CategoryId,
-                category?.NameAr,
-                category?.NameEn,
-                category?.Icon,
-                category?.ColorHex,
-                transaction.TransactionDate,
-                (int)transaction.Source,
-                transaction.Confidence,
-                transaction.IsVerified,
-                transaction.Notes,
-                transaction.ReferenceNumber,
-                transaction.CreatedAt,
-                Fee: transaction.Fee, TotalDebit: transaction.TotalDebit, TotalCredit: transaction.TotalCredit,
-                Direction: transaction.Direction.ToString().ToUpperInvariant()
-            ));
+            return await RespondAsync(transaction);
+
+            async Task<IResult> RespondAsync(Transaction transaction)
+            {
+                var category = transaction.CategoryId.HasValue ? await db.Categories.FindAsync(transaction.CategoryId.Value) : null;
+
+                return Results.Ok(new TransactionResponse(
+                    transaction.Id,
+                    transaction.WalletId,
+                    (int)transaction.TransactionType,
+                    transaction.Amount,
+                    transaction.Currency,
+                    transaction.Merchant,
+                    transaction.NormalizedMerchant,
+                    transaction.CategoryId,
+                    category?.NameAr,
+                    category?.NameEn,
+                    category?.Icon,
+                    category?.ColorHex,
+                    transaction.TransactionDate,
+                    (int)transaction.Source,
+                    transaction.Confidence,
+                    transaction.IsVerified,
+                    transaction.Notes,
+                    transaction.ReferenceNumber,
+                    transaction.CreatedAt,
+                    Fee: transaction.Fee, TotalDebit: transaction.TotalDebit, TotalCredit: transaction.TotalCredit,
+                    Direction: transaction.Direction.ToString().ToUpperInvariant()
+                ));
+            }
         }).RequireAuthorization();
 
         routes.MapPost("/api/messages/classify", async (string[] cues, ClaimsPrincipal principal, MizanDbContext db, IAIProvider ai) =>
         {
             var id = EndpointUser.GetUserId(principal);
             if (!await db.Users.AnyAsync(u => u.Id == id && u.AiAnalysisEnabled)) return Results.Forbid();
+            if (await db.Preferences.AnyAsync(p => p.UserId == id && !p.SmartDetectionEnabled)) return Results.Forbid();
             if (!MessageClassifier.Valid(cues)) return Results.BadRequest();
             if (ai.ProviderName != "Gemini") return Results.NoContent();
             var kind = await MessageClassifier.Classify(ai, cues);
@@ -164,7 +220,11 @@ internal static class TransactionsEndpoints
             var userId = EndpointUser.GetUserId(principal);
             if (userId == null) return Results.Unauthorized();
 
-            if (req.Amount <= 0) return Results.BadRequest("Amount must be greater than zero.");
+            if (req.Amount <= 0 || string.IsNullOrWhiteSpace(req.Merchant)) return Results.BadRequest();
+
+            if (req.CategoryId is Guid suppliedCategory && !await db.Categories.AnyAsync(c =>
+                c.Id == suppliedCategory && (c.UserId == null || c.UserId == userId.Value)))
+                return Results.BadRequest(new { error = "Invalid category." });
 
             var hash = string.IsNullOrWhiteSpace(req.MessageHash) ? null : req.MessageHash;
             if (hash?.Length > 256 || req.Fee < 0) return Results.BadRequest();
@@ -206,7 +266,11 @@ internal static class TransactionsEndpoints
                     }
                 }
 
-                var wallet = await db.Wallets.FirstOrDefaultAsync(w => w.UserId == userId.Value);
+                var wallet = await db.Wallets.FirstOrDefaultAsync(w => w.UserId == userId.Value &&
+                    (req.WalletId == null || w.Id == req.WalletId));
+                if (wallet == null && req.WalletId.HasValue) return Results.BadRequest();
+                if (wallet != null && !string.Equals(req.Currency ?? "SAR", wallet.Currency, StringComparison.OrdinalIgnoreCase))
+                    return Results.BadRequest();
                 bool creatingWallet = wallet == null;
                 if (wallet == null)
                 {
@@ -268,17 +332,17 @@ internal static class TransactionsEndpoints
                 {
                     if (tType == TransactionType.TrafficFine || tType == TransactionType.GovernmentPayment)
                     {
-                        var govCat = await db.Categories.FirstOrDefaultAsync(c => c.Key == "government");
+                        var govCat = await db.Categories.Where(c => c.UserId == null).FirstOrDefaultAsync(c => c.Key == "government");
                         catId = govCat?.Id;
                     }
                     else if (tType == TransactionType.LocalTransfer || tType == TransactionType.TransferOut || tType == TransactionType.TransferIn)
                     {
-                        var transCat = await db.Categories.FirstOrDefaultAsync(c => c.Key == "transport" || c.Key == "other");
+                        var transCat = await db.Categories.Where(c => c.UserId == null).FirstOrDefaultAsync(c => c.Key == "transport" || c.Key == "other");
                         catId = transCat?.Id;
                     }
                     else if (tType == TransactionType.BillPayment)
                     {
-                        var billCat = await db.Categories.FirstOrDefaultAsync(c => c.Key == "bills");
+                        var billCat = await db.Categories.Where(c => c.UserId == null).FirstOrDefaultAsync(c => c.Key == "bills");
                         catId = billCat?.Id;
                     }
                 }
@@ -524,6 +588,10 @@ internal static class TransactionsEndpoints
             var wallet = await db.Wallets
                 .Include(w => w.Transactions)
                 .FirstOrDefaultAsync(w => w.Id == t.WalletId && w.UserId == userId.Value);
+
+            if (req.CategoryId is Guid category && !await db.Categories.AnyAsync(c =>
+                c.Id == category && (c.UserId == null || c.UserId == userId.Value)))
+                return Results.BadRequest(new { error = "Invalid category." });
 
             if (req.Amount <= 0) return Results.BadRequest();
             if (req.Amount.HasValue) t.Amount = req.Amount.Value;

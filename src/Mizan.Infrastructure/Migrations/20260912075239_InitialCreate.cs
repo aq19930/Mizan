@@ -11,6 +11,7 @@ namespace Mizan.Infrastructure.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.Sql("SET QUOTED_IDENTIFIER ON;");
             migrationBuilder.CreateTable(
                 name: "AIInsights",
                 columns: table => new
