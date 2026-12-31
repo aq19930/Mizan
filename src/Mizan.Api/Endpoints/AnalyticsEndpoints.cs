@@ -249,14 +249,19 @@ internal static class AnalyticsEndpoints
             decimal runningBalance = ctx.CurrentBalance;
             decimal dailySpend = ctx.AverageDailySpending;
             var scheduled = await db.FinancialCommitments.AsNoTracking()
-                .Where(c => c.UserId == userId && !c.IsPaid && c.Status == CommitmentStatus.Active)
-                .Select(c => new { c.NextDueDate, c.Amount }).ToListAsync();
+                .Where(c => c.UserId == userId && !c.IsPaid &&
+                    (c.Status == CommitmentStatus.Active || c.Status == CommitmentStatus.Upcoming))
+                .ToListAsync();
+            var first = now.AddHours(3).Date.AddDays(1);
+            var amounts = scheduled.SelectMany(c => Mizan.Domain.Entities.BillCalendar.Dates(c, first, first.AddDays(days))
+                    .Select(date => (date, c.Amount)))
+                .ToLookup(item => item.date, item => item.Amount);
 
             for (int i = 1; i <= days; i++)
             {
                 var targetDate = now.AddHours(3).Date.AddDays(i);
                 decimal income = 0m;
-                decimal commitments = scheduled.Where(c => c.NextDueDate.Date == targetDate).Sum(c => c.Amount);
+                decimal commitments = amounts[targetDate].Sum();
                 decimal spend = dailySpend;
 
                 runningBalance = runningBalance + income - commitments - spend;
@@ -274,7 +279,7 @@ internal static class AnalyticsEndpoints
             return Results.Ok(new CashFlowResponse(
                 rangeKey,
                 ctx.AvailableToSpend,
-                ctx.UpcomingCommitments,
+                points.Sum(point => point.UpcomingCommitments),
                 Math.Round(dailySpend * days, 2),
                 Math.Round(runningBalance, 2),
                 points

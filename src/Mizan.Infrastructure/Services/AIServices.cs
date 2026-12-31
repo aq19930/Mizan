@@ -64,11 +64,11 @@ public class FinancialContextService : IFinancialContextService
             .Where(c => c.UserId == userId && (c.Status == CommitmentStatus.Active || c.Status == CommitmentStatus.Upcoming))
             .ToListAsync();
 
-        decimal monthlyCommitments = activeCommitments.Sum(c => c.Amount);
-
-        decimal upcomingCommitments = activeCommitments
-            .Where(c => !c.IsPaid && c.NextDueDate >= currentDate.Date)
-            .Sum(c => c.Amount);
+        var first = currentDate.Date.AddDays(1 - currentDate.Day);
+        var month = activeCommitments.SelectMany(c => BillCalendar.Dates(c, first, first.AddMonths(1))
+            .Select(date => (date, c.Amount))).ToList();
+        decimal monthlyCommitments = month.Sum(item => item.Amount);
+        decimal upcomingCommitments = month.Where(item => item.date >= currentDate.Date).Sum(item => item.Amount);
 
         // 4. Budget & Reserves
         var budget = await _db.Budgets
@@ -140,35 +140,14 @@ public class CommitmentScheduleService : ICommitmentScheduleService
 
             foreach (var c in activeCommitments)
             {
-                // Simple recurrence projection
-                bool applies = c.Frequency switch
+                var first = targetMonth.Date.AddDays(1 - targetMonth.Day);
+                foreach (var due in BillCalendar.Dates(c, i == 0 ? currentDate.Date : first, first.AddMonths(1)))
                 {
-                    CommitmentFrequency.Monthly => true,
-                    CommitmentFrequency.Weekly => true,
-                    CommitmentFrequency.Quarterly => (i % 3 == 0),
-                    CommitmentFrequency.SemiAnnual => (i % 6 == 0),
-                    CommitmentFrequency.Annual => (i == 0 || i == 11),
-                    CommitmentFrequency.OneTime => (i == 0),
-                    _ => true
-                };
-
-                if (applies)
-                {
-                    decimal amt = c.Amount;
-                    if (c.Frequency == CommitmentFrequency.Weekly) amt *= 4;
-
-                    monthTotal += amt;
+                    monthTotal += c.Amount;
                     items.Add(new ScheduledCommitmentItemDto(
-                        c.Id,
-                        c.Title,
-                        c.Title,
-                        c.Category.ToString(),
-                        amt,
-                        c.NextDueDate.AddMonths(i),
-                        c.Frequency.ToString(),
-                        c.Status.ToString(),
-                        12
-                    ));
+                        c.Id, c.Title, c.Title, c.Category.ToString(), c.Amount, due,
+                        c.Frequency.ToString(), c.Status.ToString(),
+                        BillCalendar.Dates(c, due, first.AddMonths(months - i)).Count()));
                 }
             }
 

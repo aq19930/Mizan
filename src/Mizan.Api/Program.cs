@@ -32,14 +32,8 @@ builder.WebHost.ConfigureKestrel(options =>
 });
 builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 
-// Forwarded Headers for Cloud Run SSL termination
-builder.Services.Configure<ForwardedHeadersOptions>(options =>
-{
-    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    // Only trust proxy hops explicitly configured by the operator.
-    if (System.Net.IPAddress.TryParse(builder.Configuration["Proxy:TrustedAddress"], out var proxy))
-        options.KnownProxies.Add(proxy);
-});
+var trustedPeers = TrustedProxySettings.Read(builder.Configuration);
+builder.Services.Configure<ForwardedHeadersOptions>(options => TrustedProxySettings.Apply(options, trustedPeers));
 
 builder.Services.AddOpenApi();
 builder.Services.AddHttpClient();

@@ -1,5 +1,12 @@
 # MIZAN change and decision log
 
+## Phase 1 · 2026-12-31 · Stabilization follow-up
+
+- Codex 1.16 removed sample amounts from salary plans and budget optimization. Bill summaries and projections share a Riyadh calendar with recurring payments and legacy date handling. No data migration.
+- Manual saves retry wallet contention and normalize equivalent offsets. Repeated wallet creation cannot replace a differently named wallet. Multi-wallet support and financial policy decisions remain open.
+- Hosted proxy configuration requires explicit peers. Direct mode ignores forwarded identity. No deployment or changes to main.
+- Verify with Release solution tests and independent LocalDB, mobile and proxy checks. Roll back by selecting the previous reviewed artifact with its matching configuration. No schema changes in this revision.
+
 ## Phase 1 · 2026-12-30 · Local candidate
 
 Abdulrahman approved the recovery plan, recommendations, ownership and Phase 1 start. No production deployment, data migration, bank integration or payment execution was included.

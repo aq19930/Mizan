@@ -51,6 +51,18 @@ internal static class WalletsEndpoints
 
             if (existingWallet != null)
             {
+                // Registration creates an empty primary wallet before onboarding.
+                var bootstrap = existingWallet.InitialBalance == 0m && existingWallet.CurrentBalance == 0m &&
+                    existingWallet.Transactions.Count == 0 && existingWallet.Name is "Main Wallet" or "المحفظة الرئيسية";
+                if ((!bootstrap && !string.IsNullOrWhiteSpace(req.Name) && req.Name != existingWallet.Name) ||
+                    !string.Equals(existingWallet.Currency, req.Currency ?? "SAR", StringComparison.OrdinalIgnoreCase))
+                    return Results.Conflict(new { error = "Wallet already exists." });
+                if (!bootstrap && existingWallet.InitialBalance == req.InitialBalance)
+                    return Results.Ok(new WalletResponse(existingWallet.Id, existingWallet.Name,
+                        existingWallet.InitialBalance, existingWallet.CurrentBalance, existingWallet.Currency,
+                        existingWallet.CreatedAt, existingWallet.LastUpdated));
+                if (existingWallet.InitialBalance != 0m)
+                    return Results.Conflict(new { error = "Wallet already initialized." });
                 existingWallet.Name = string.IsNullOrWhiteSpace(req.Name) ? existingWallet.Name : req.Name;
                 existingWallet.InitialBalance = req.InitialBalance;
                 existingWallet.Currency = req.Currency ?? "SAR";
