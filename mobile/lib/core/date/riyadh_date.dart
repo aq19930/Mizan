@@ -79,4 +79,52 @@ class RiyadhDate {
     final due = calendarDayAsUtcMidnight(target);
     return due.difference(today).inDays;
   }
+
+  /// Parses an ISO-8601 server timestamp as a UTC instant.
+  ///
+  /// Server timestamps that omit a trailing `Z` or timezone offset (FIN-014)
+  /// are treated as UTC rather than device-local time.
+  static DateTime parseUtcInstant(String? raw, {DateTime? fallback}) {
+    final text = raw?.trim() ?? '';
+    if (text.isEmpty) {
+      return (fallback ?? DateTime.now()).toUtc();
+    }
+    final hasExplicitZone = RegExp(
+      r'(?:Z|[+-]\d{2}:?\d{2})$',
+      caseSensitive: false,
+    ).hasMatch(text);
+    final normalized = hasExplicitZone ? text : '${text}Z';
+    return DateTime.tryParse(normalized)?.toUtc() ??
+        DateTime.tryParse(text)?.toUtc() ??
+        (fallback ?? DateTime.now()).toUtc();
+  }
+
+  /// Converts an exact UTC/local [instant] to Riyadh (`UTC+03:00`, no DST)
+  /// wall-clock components stored in a UTC-tagged [DateTime] so formatting is
+  /// invariant to the device's OS timezone (FIN-024).
+  static DateTime toRiyadhWallClock(DateTime instant) {
+    return instant.toUtc().add(offset);
+  }
+
+  /// Formats [instant] as a Riyadh calendar date `YYYY-MM-DD` (FIN-024).
+  static String formatRiyadhDate(DateTime instant) {
+    final r = toRiyadhWallClock(instant);
+    final y = r.year.toString().padLeft(4, '0');
+    final m = r.month.toString().padLeft(2, '0');
+    final d = r.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  /// Formats [instant] as a Riyadh 24-hour clock time `HH:mm` (FIN-024).
+  static String formatRiyadhTime(DateTime instant) {
+    final r = toRiyadhWallClock(instant);
+    final h = r.hour.toString().padLeft(2, '0');
+    final min = r.minute.toString().padLeft(2, '0');
+    return '$h:$min';
+  }
+
+  /// Formats [instant] as Riyadh date and time `YYYY-MM-DD HH:mm` (FIN-024).
+  static String formatRiyadhDateTime(DateTime instant) {
+    return '${formatRiyadhDate(instant)} ${formatRiyadhTime(instant)}';
+  }
 }

@@ -2,6 +2,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mobile/l10n/app_localizations.dart';
+import '../../../core/date/riyadh_date.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../shared/widgets/mizan_app_bar.dart';
 import '../../../shared/widgets/mizan_button.dart';
@@ -171,7 +172,7 @@ class TransactionDetailsScreen extends ConsumerWidget {
                     const Divider(height: 24),
                     _DetailRow(
                       label: l10n.transactionDate,
-                      value: '${tx.transactionDate.year}-${tx.transactionDate.month.toString().padLeft(2, '0')}-${tx.transactionDate.day.toString().padLeft(2, '0')}',
+                      value: RiyadhDate.formatRiyadhDateTime(tx.transactionDate),
                     ),
                     const Divider(height: 24),
                     _DetailRow(

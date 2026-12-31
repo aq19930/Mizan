@@ -52,7 +52,7 @@ Map<String, dynamic>? extractSms(String raw, String sender, int time) {
         .replaceAll('۰۱۲۳۴۵۶۷۸۹'[i], '$i');
   }
   if (RegExp(
-    r'رمز|كود|تحقق|مرور|otp|password|passcode|verification|one.time|\bpin\b|declin|failed|reject|مرفوض|رفض|فشل|لم تتم|لم يتم|لا تشارك|not paid|unsuccessful|تعذر|عرض خاص|اشتر الآن|offer|usd|eur|aed',
+    r'رمز|كود|تحقق|مرور|الرقم\s+السري|رقم\s+سري|كلمة\s+السر|كلمه\s+السر|رقم\s+التحقق|رقم\s+التفعيل|سري\s+مؤقت|لا\s+تشارك|لا\s+تفصح|عدم\s+مشارك|otp|password|pass\s*code|security\s*code|secret\s*(?:code|number)|auth(?:entication)?\s*code|confirmation\s*code|access\s*code|login\s*code|temporary\s*(?:code|pin|password)|verification|one.time|\bpin\b|\b(?:cvv|cvc)\b|do\s+not\s+share|declin|failed|reject|مرفوض|رفض|فشل|لم تتم|لم يتم|not paid|unsuccessful|تعذر|عرض خاص|اشتر الآن|offer|usd|eur|aed',
   ).hasMatch(text)) {
     return null;
   }

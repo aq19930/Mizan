@@ -11,7 +11,13 @@ import 'package:mobile/features/bank_parser/sms_analysis.dart';
 import 'package:mobile/features/bank_parser/sms_inbox.dart';
 import 'package:mobile/features/commitments/data/models/commitment_model.dart';
 import 'package:mobile/features/commitments/presentation/commitments_provider.dart';
+import 'package:mobile/features/home/data/models/dashboard_model.dart';
+import 'package:mobile/features/home/presentation/dashboard_provider.dart';
+import 'package:mobile/features/home/presentation/home_screen.dart';
+import 'package:mobile/features/transactions/data/models/transaction_model.dart';
 import 'package:mobile/features/transactions/presentation/add_transaction_screen.dart';
+import 'package:mobile/features/transactions/presentation/transaction_details_screen.dart';
+import 'package:mobile/features/transactions/presentation/transactions_provider.dart';
 import 'package:mobile/l10n/app_localizations.dart';
 import 'package:mobile/shared/widgets/mizan_button.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -615,6 +621,200 @@ void main() {
         expect(find.text('Confirm & Save Transaction'), findsNothing);
         expect(calls, isEmpty);
       }
+    });
+  });
+
+  group('FIN-023 — Spending Chart Total Across All Categories', () {
+    DashboardModel buildBoard(
+      List<CategorySpendingModel> categories, {
+      List<TransactionModel> recent = const [],
+    }) {
+      return DashboardModel(
+        currentBalance: 1000,
+        spentToday: 0,
+        dailyLimit: 0,
+        expectedTomorrow: 0,
+        budgetHealth: 'Safe',
+        recentTransactions: recent,
+        spendingByCategory: categories,
+        aiInsightAr: '',
+        aiInsightEn: '',
+      );
+    }
+
+    CategorySpendingModel makeCat(String name, double amount, double pct) {
+      return CategorySpendingModel(
+        categoryNameAr: name,
+        categoryNameEn: name,
+        icon: 'category',
+        colorHex: '#3B82F6',
+        spentAmount: amount,
+        percentage: pct,
+      );
+    }
+
+    testWidgets('displays full 600.00 total across all six categories returned by server', (tester) async {
+      usePhoneViewport(tester);
+      final sixCategories = [
+        for (final name in ['Cat1', 'Cat2', 'Cat3', 'Cat4', 'Cat5', 'Cat6'])
+          makeCat(name, 100.0, 100 / 6),
+      ];
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dashboardProvider.overrideWith((ref) async => buildBoard(sixCategories)),
+          ],
+          child: const MaterialApp(
+            locale: Locale('en'),
+            supportedLocales: [Locale('ar'), Locale('en')],
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            home: HomeScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('600.00'), findsOneWidget);
+      expect(find.text('500.00'), findsNothing);
+      expect(find.text('Cat6'), findsOneWidget);
+    });
+
+    testWidgets('reconstructs omitted share instead of showing partial 500.00 when only top 5 of 6 arrive', (tester) async {
+      usePhoneViewport(tester);
+      final fiveOfSix = [
+        for (final name in ['A', 'B', 'C', 'D', 'E']) makeCat(name, 100.0, 100 / 6),
+      ];
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dashboardProvider.overrideWith((ref) async => buildBoard(fiveOfSix)),
+          ],
+          child: const MaterialApp(
+            locale: Locale('en'),
+            supportedLocales: [Locale('ar'), Locale('en')],
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            home: HomeScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('500.00'), findsNothing);
+      expect(find.text('600.00'), findsOneWidget);
+      expect(find.text('Other'), findsOneWidget);
+    });
+  });
+
+  group('FIN-024 — Riyadh Timezone Display for Transactions', () {
+    test('parses Z-marked and unmarked server UTC timestamps into exact Riyadh date and time', () {
+      for (final raw in ['2027-02-28T22:30:00Z', '2027-02-28T22:30:00']) {
+        final instant = RiyadhDate.parseUtcInstant(raw);
+        expect(RiyadhDate.formatRiyadhDate(instant), '2027-03-01', reason: raw);
+        expect(RiyadhDate.formatRiyadhTime(instant), '01:30', reason: raw);
+        expect(RiyadhDate.formatRiyadhDateTime(instant), '2027-03-01 01:30', reason: raw);
+      }
+
+      final tx = TransactionModel.fromJson({
+        'id': 'tx-utc-unmarked',
+        'walletId': 'w-1',
+        'transactionType': TransactionTypeCode.purchase,
+        'amount': 25.0,
+        'merchant': 'Synthetic Night Shop',
+        'transactionDate': '2027-02-28T22:30:00',
+      });
+      expect(RiyadhDate.formatRiyadhDate(tx.transactionDate), '2027-03-01');
+      expect(RiyadhDate.formatRiyadhTime(tx.transactionDate), '01:30');
+    });
+
+    testWidgets('HomeScreen and TransactionDetailsScreen display Riyadh date and time (01:30 on 2027-03-01)', (tester) async {
+      usePhoneViewport(tester);
+      final lateUtcTx = TransactionModel(
+        id: 'tx-riyadh-1',
+        walletId: 'w-1',
+        transactionType: TransactionTypeCode.purchase,
+        amount: 10.0,
+        merchant: 'Synthetic Shop',
+        transactionDate: DateTime.parse('2027-02-28T22:30:00Z'),
+      );
+
+      final board = DashboardModel(
+        currentBalance: 500,
+        spentToday: 10,
+        dailyLimit: 100,
+        expectedTomorrow: 90,
+        budgetHealth: 'Safe',
+        recentTransactions: [lateUtcTx],
+        spendingByCategory: const [],
+        aiInsightAr: '',
+        aiInsightEn: '',
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [dashboardProvider.overrideWith((ref) async => board)],
+          child: const MaterialApp(
+            locale: Locale('en'),
+            supportedLocales: [Locale('ar'), Locale('en')],
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            home: HomeScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('22:30'), findsNothing);
+      expect(find.text('01:30'), findsOneWidget);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: UniqueKey(),
+          overrides: [transactionsProvider.overrideWith((ref) async => [lateUtcTx])],
+          child: const MaterialApp(
+            locale: Locale('en'),
+            supportedLocales: [Locale('ar'), Locale('en')],
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            home: TransactionDetailsScreen(transactionId: 'tx-riyadh-1'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('2027-02-28'), findsNothing);
+      expect(find.text('2027-03-01 01:30'), findsOneWidget);
+    });
+  });
+
+  group('SEC-18 — Security Code & Secret Number SMS Exclusions', () {
+    test('ignores Arabic and English security-code messages while keeping real purchases', () {
+      const blockedCodes = <String>[
+        'Your security code is 482913 for purchase SAR 50.00',
+        'الرقم السري المؤقت 482913 لعملية شراء 50 ريال',
+        'كلمة السر 991204 لعملية شراء 75 ريال',
+        'رقم سري 112233 لتحويل مبلغ 100 ريال',
+        'Secret number 774120 for transfer SAR 120.00',
+        'Authentication code 551029 for purchase SAR 40.00',
+        'Do not share 123456 purchase SAR 90.00',
+        'CVV 419 for online purchase SAR 30.00',
+      ];
+
+      for (var i = 0; i < blockedCodes.length; i++) {
+        expect(
+          extractSms(blockedCodes[i], 'SyntheticBank', 1700000009000 + i),
+          isNull,
+          reason: blockedCodes[i],
+        );
+      }
+
+      final legit = extractSms(
+        'شراء بمبلغ 50 ريال لدى متجر اختباري',
+        'SyntheticBank',
+        1700000009999,
+      );
+      expect(legit, isNotNull);
+      expect(legit!['amountMinor'], 5000);
+      expect(legit['kind'], 'PURCHASE');
     });
   });
 }

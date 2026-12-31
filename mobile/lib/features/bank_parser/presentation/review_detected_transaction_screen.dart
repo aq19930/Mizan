@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile/l10n/app_localizations.dart';
+import '../../../core/date/riyadh_date.dart';
 import '../../../core/money/sar_money.dart';
 import '../../../core/network/dio_client.dart';
 import '../../../core/theme/app_colors.dart';
@@ -496,7 +497,7 @@ class _ReviewDetectedTransactionBodyState
                     ],
                     _buildDetailRow(
                       isArabic ? 'التاريخ والوقت' : 'Date & Time',
-                      '${_tx.transactionDate.year}-${_tx.transactionDate.month.toString().padLeft(2, '0')}-${_tx.transactionDate.day.toString().padLeft(2, '0')}',
+                      RiyadhDate.formatRiyadhDateTime(_tx.transactionDate),
                       Icons.access_time,
                     ),
                     const SizedBox(height: 10),

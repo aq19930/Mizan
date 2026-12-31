@@ -391,9 +391,9 @@ class _ReviewState extends ConsumerState<_Review> {
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
-    final stamp = DateTime.fromMillisecondsSinceEpoch(
-      item['time'],
-    ).toString().substring(0, 16);
+    final stamp = RiyadhDate.formatRiyadhDateTime(
+      DateTime.fromMillisecondsSinceEpoch(item['time'], isUtc: true),
+    );
     final currency = item['currency']?.toString() ?? 'SAR';
     final isBill = kind == 'DUE';
     final isCredit = credits.contains(kind);

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mobile/l10n/app_localizations.dart';
+import '../../../core/date/riyadh_date.dart';
 import '../../../core/money/sar_money.dart';
 import '../../../core/notifications/notification_provider.dart';
 import '../../../core/routing/app_router.dart';
@@ -254,7 +255,7 @@ class HomeScreen extends ConsumerWidget {
                             return _buildTransactionItem(
                               context: context,
                               merchant: tx.merchant,
-                              dateText: '${tx.transactionDate.hour}:${tx.transactionDate.minute.toString().padLeft(2, '0')}',
+                              dateText: RiyadhDate.formatRiyadhTime(tx.transactionDate),
                               signedAmountText: tx.signedAmountDisplay(tx.currency),
                               direction: tx.resolvedDirection,
                               iconKey: tx.categoryIcon ?? 'category',
@@ -728,19 +729,55 @@ class _SpendingByCategoryDonutCard extends StatelessWidget {
     final activeItems = spendingByCategory
         .where((c) => SarMoney.parseMinorOrZero(c.spentAmount) > 0)
         .toList();
-    final totalSpentMinor = activeItems.fold<int>(
+    final visibleSpentMinor = activeItems.fold<int>(
       0,
       (sum, c) => SarMoney.add(sum, SarMoney.parseMinorOrZero(c.spentAmount)),
     );
 
-    final percentages = activeItems.map((c) {
+    final allHavePercentage =
+        activeItems.isNotEmpty && activeItems.every((c) => c.percentage > 0);
+    final providedPctSum = allHavePercentage
+        ? activeItems.fold<double>(0.0, (sum, c) => sum + c.percentage)
+        : 0.0;
+    // Guard FIN-023: when the server returns all categories, providedPctSum is
+    // ~100% and visibleSpentMinor equals the exact full total. If an older or
+    // truncated payload supplies only top-N categories whose percentages sum
+    // below 99%, reconstruct the omitted "Other" share so the chart never
+    // presents a partial top-N sum as the full monthly total.
+    final hasOmittedCategories =
+        allHavePercentage && providedPctSum > 0 && providedPctSum < 99.0;
+
+    final int totalSpentMinor = hasOmittedCategories
+        ? (visibleSpentMinor * 100.0 / providedPctSum).round()
+        : visibleSpentMinor;
+    final int omittedMinor = hasOmittedCategories
+        ? math.max(0, totalSpentMinor - visibleSpentMinor)
+        : 0;
+    final double omittedPct = hasOmittedCategories
+        ? math.max(0.0, 100.0 - providedPctSum)
+        : 0.0;
+
+    final displayItems = <CategorySpendingModel>[
+      ...activeItems,
+      if (hasOmittedCategories && omittedMinor > 0)
+        CategorySpendingModel(
+          categoryNameAr: 'أخرى',
+          categoryNameEn: 'Other',
+          icon: 'more_horiz',
+          colorHex: '#9CA3AF',
+          spentAmount: SarMoney.toApiJsonNumber(omittedMinor),
+          percentage: omittedPct,
+        ),
+    ];
+
+    final percentages = displayItems.map((c) {
       if (c.percentage > 0) return c.percentage;
       if (totalSpentMinor <= 0) return 0.0;
       return (SarMoney.parseMinorOrZero(c.spentAmount) / totalSpentMinor) * 100.0;
     }).toList();
     final colors = [
-      for (int i = 0; i < activeItems.length; i++)
-        _parseColor(activeItems[i].colorHex, i),
+      for (int i = 0; i < displayItems.length; i++)
+        _parseColor(displayItems[i].colorHex, i),
     ];
 
     return MizanCard(
@@ -762,7 +799,7 @@ class _SpendingByCategoryDonutCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 16),
-          if (activeItems.isEmpty)
+          if (displayItems.isEmpty)
             Center(
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
@@ -813,9 +850,9 @@ class _SpendingByCategoryDonutCard extends StatelessWidget {
                 Expanded(
                   child: Column(
                     children: [
-                      for (int i = 0; i < activeItems.length; i++)
+                      for (int i = 0; i < displayItems.length; i++)
                         _buildLegendRow(
-                          isArabic ? activeItems[i].categoryNameAr : activeItems[i].categoryNameEn,
+                          isArabic ? displayItems[i].categoryNameAr : displayItems[i].categoryNameEn,
                           '${percentages[i].round()}%',
                           colors[i],
                         ),
