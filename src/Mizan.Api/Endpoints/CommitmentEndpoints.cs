@@ -68,27 +68,7 @@ internal static class CommitmentEndpoints
     };
 
     // Calendar labels use UTC midnight. Older clients sent Riyadh midnight as 21:00Z.
-    private static DateTime CalendarDate(DateTime value) =>
-        value.Kind == DateTimeKind.Utc && value.TimeOfDay == TimeSpan.FromHours(21)
-            ? value.AddHours(3)
-            : DateTime.SpecifyKind(value, DateTimeKind.Utc);
-
-    static DateTime CalculateNextDueDate(DateTime currentDue, CommitmentFrequency frequency, int originalDay)
-    {
-        if (frequency == CommitmentFrequency.Weekly) return currentDue.AddDays(7);
-        int months = frequency switch
-        {
-            CommitmentFrequency.Monthly => 1,
-            CommitmentFrequency.Quarterly => 3,
-            CommitmentFrequency.SemiAnnual => 6,
-            CommitmentFrequency.Annual => 12,
-            _ => 0
-        };
-        if (months == 0) return currentDue;
-        var next = currentDue.AddMonths(months);
-        var day = Math.Min(originalDay, DateTime.DaysInMonth(next.Year, next.Month));
-        return next.AddDays(day - next.Day);
-    }
+    private static DateTime CalendarDate(DateTime value) => BillCalendar.Label(value);
 
     internal static CommitmentResponse MapCommitmentToResponse(FinancialCommitment c)
     {
@@ -104,10 +84,10 @@ internal static class CommitmentEndpoints
             c.Amount,
             c.Currency,
             c.Frequency.ToString(),
-            c.StartDate,
-            c.DueDate,
-            c.NextDueDate,
-            c.EndDate,
+            CalendarDate(c.StartDate),
+            CalendarDate(c.DueDate),
+            CalendarDate(c.NextDueDate),
+            c.EndDate is { } end ? CalendarDate(end) : null,
             c.IsRecurring,
             c.AutoRenew,
             c.Priority.ToString(),
@@ -121,7 +101,7 @@ internal static class CommitmentEndpoints
             c.Occurrences?.Select(o => new CommitmentOccurrenceResponse(
                 o.Id,
                 o.CommitmentId,
-                o.ExpectedDate,
+                CalendarDate(o.ExpectedDate),
                 o.ExpectedAmount,
                 o.ActualTransactionId,
                 o.Status.ToString(),
@@ -331,9 +311,9 @@ internal static class CommitmentEndpoints
                 db.CommitmentOccurrences.Add(occurrence);
             }
 
-            if (commitment.IsRecurring)
+            if (BillCalendar.Next(commitment, CalendarDate(commitment.NextDueDate)) is { } nextDue)
             {
-                commitment.NextDueDate = CalculateNextDueDate(commitment.NextDueDate, commitment.Frequency, commitment.DueDate.Day);
+                commitment.NextDueDate = nextDue;
                 commitment.IsPaid = false;
 
                 // Add next pending occurrence
@@ -402,12 +382,10 @@ internal static class CommitmentEndpoints
                 .Where(c => c.Frequency == CommitmentFrequency.Monthly)
                 .Sum(c => c.Amount);
 
-            decimal upcomingThisMonth = active
-                .Where(c => !c.IsPaid && c.NextDueDate.Month == now.Month && c.NextDueDate.Year == now.Year)
-                .Sum(c => c.Amount);
-
-            int dueSoon = active.Count(c => !c.IsPaid && c.NextDueDate >= today && c.NextDueDate <= weekFromNow);
-            int overdue = active.Count(c => !c.IsPaid && c.NextDueDate < today);
+            var until = today.AddDays(1 - today.Day).AddMonths(1);
+            decimal upcomingThisMonth = active.Sum(c => c.Amount * BillCalendar.Dates(c, today, until).Count());
+            int dueSoon = active.Count(c => BillCalendar.Dates(c, today, weekFromNow.AddDays(1)).Any());
+            int overdue = active.Count(c => !c.IsPaid && CalendarDate(c.NextDueDate) < today);
 
             return Results.Ok(new CommitmentSummaryResponse(
                 totalMonthly,

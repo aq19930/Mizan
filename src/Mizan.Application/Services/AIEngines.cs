@@ -425,12 +425,12 @@ public class FinancialSchedulingEngine : IFinancialSchedulingEngine
 {
     public BudgetOptimizationResult OptimizeBudget(BudgetOptimizationRequest request, FinancialContextDto context)
     {
-        decimal income = Math.Max(context.MonthlyIncome, 4000m);
+        decimal income = context.MonthlyIncome;
         decimal commitments = context.MonthlyCommitments;
         decimal afterCommitments = Math.Max(0m, income - commitments);
 
         // Current Plan
-        decimal currentDailySpend = context.AverageDailySpending > 0 ? context.AverageDailySpending : 120m;
+        decimal currentDailySpend = context.AverageDailySpending;
         decimal currentSavings = context.SavingsReserve;
         decimal currentEmergency = context.EmergencyReserve;
 
@@ -622,7 +622,7 @@ public class FinancialPlanEngine : IFinancialPlanEngine
     public FinancialPlanResult CalculateSalaryPlan(FinancialPlanRequest request, FinancialContextDto context)
     {
         decimal income = request.CustomIncome ?? context.MonthlyIncome;
-        decimal commitments = context.MonthlyCommitments > 0 ? context.MonthlyCommitments : 1671.35m;
+        decimal commitments = context.MonthlyCommitments;
         decimal savings = Math.Round(income * 0.15m, 0); // 15% savings
         decimal emergency = Math.Round(income * 0.07m, 0); // 7% emergency buffer
         decimal available = Math.Max(0m, income - commitments - savings - emergency);

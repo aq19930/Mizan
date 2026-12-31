@@ -41,3 +41,5 @@ Attach task ID, commit, environment, test totals, unresolved warnings, compatibi
 ## Stabilization runtime
 
 Configure Cors__Origins__0 and subsequent entries for allowed browser origins, plus Proxy__TrustedAddress for a trusted upstream IP when needed. Validate forwarding and partitioning in the target environment before rollout. Apply the reviewed Stabilization schema first. Keep signing configuration stable across restarts. Expect existing users to sign in again.
+
+For hosted ingress set Proxy__Required=true and supply the approved immediate peer IPs through Proxy__TrustedAddresses__0, Proxy__TrustedAddresses__1 and subsequent entries. The legacy single address is also supported. The Render template requires operator input and startup fails if no peer is supplied. Verify that the ingress overwrites client forwarding headers and matches the configured peer before any rollout. Only one hop is processed. Direct mode without peers ignores forwarded headers, so an undeclared proxy would share one sign-in limit. Do not trust arbitrary headers to avoid that limit.

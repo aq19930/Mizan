@@ -98,6 +98,8 @@ internal static class TransactionsEndpoints
 
             var reference = string.IsNullOrWhiteSpace(req.ReferenceNumber) ? null : req.ReferenceNumber.Trim();
             if (reference?.Length > 256) return Results.BadRequest();
+            if (req.TransactionDate.Kind == DateTimeKind.Local)
+                req = req with { TransactionDate = req.TransactionDate.ToUniversalTime() };
 
             async Task<IResult?> ReplayAsync()
             {
@@ -157,7 +159,28 @@ internal static class TransactionsEndpoints
 
             try
             {
-                await db.SaveChangesAsync();
+                for (int attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        await db.SaveChangesAsync();
+                        break;
+                    }
+                    catch (DbUpdateConcurrencyException conflict)
+                    {
+                        // SaveChanges rolled back the whole write. Rebase only a stale wallet.
+                        if (reference != null && await ReplayAsync() is { } replay) return replay;
+                        if (attempt >= 2 || conflict.Entries.Any(e => e.Entity != wallet))
+                            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+                        await db.Entry(wallet).ReloadAsync();
+                        if (db.Entry(wallet).State == EntityState.Detached || wallet.UserId != userId.Value ||
+                            !string.Equals(wallet.Currency, transaction.Currency, StringComparison.OrdinalIgnoreCase))
+                            return Results.BadRequest();
+                        wallet.CurrentBalance = balanceEngine.CalculateNewBalance(wallet.CurrentBalance,
+                            transaction.TransactionType, transaction.Amount);
+                        wallet.LastUpdated = DateTime.UtcNow;
+                    }
+                }
             }
             catch (DbUpdateException) when (reference != null)
             {

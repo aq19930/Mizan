@@ -11,6 +11,10 @@ services:
     envVars:
       - key: ASPNETCORE_ENVIRONMENT
         value: Production
+      - key: Proxy__Required
+        value: "true"
+      - key: Proxy__TrustedAddresses__0
+        sync: false
       - key: AI__Provider
         value: Gemini
       - key: Firebase__ProjectId

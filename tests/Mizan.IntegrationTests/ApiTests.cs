@@ -61,6 +61,11 @@ public class ApiTests
             (await client.PostAsJsonAsync("wallets", opening)).EnsureSuccessStatusCode();
             var wallet = Assert.Single((await client.GetFromJsonAsync<JsonElement[]>("wallets"))!);
             Assert.Equal(950m, wallet.GetProperty("currentBalance").GetDecimal());
+            Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync("wallets",
+                opening with { name = "Other", initialBalance = 500m })).StatusCode);
+            var original = Assert.Single((await client.GetFromJsonAsync<JsonElement[]>("wallets"))!);
+            Assert.Equal("Synthetic", original.GetProperty("name").GetString());
+            Assert.Equal(950m, original.GetProperty("currentBalance").GetDecimal());
             var bill = new { title="Bill", category="Utilities", amount=100, currency="SAR", frequency="OneTime", startDate=DateTime.UtcNow, dueDate=DateTime.UtcNow.AddDays(2), isRecurring=false, autoRenew=false, reference="sms:test-bill" };
             for (var i=0; i<2; i++)
                 (await client.PostAsJsonAsync("commitments", bill)).EnsureSuccessStatusCode();
@@ -80,6 +85,14 @@ public class ApiTests
             }
             var saved = await Submit();
             Assert.Equal(saved, await Submit());
+            var offset = await client.PostAsJsonAsync("transactions", new
+            {
+                manual.walletId, manual.transactionType, manual.amount, manual.currency, manual.merchant,
+                transactionDate = new DateTimeOffset(manual.transactionDate).ToOffset(TimeSpan.FromHours(3)),
+                manual.referenceNumber
+            });
+            Assert.Equal(saved, (await offset.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<JsonElement>())
+                .GetProperty("id").GetGuid());
             Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync("transactions", manual with { amount = 125m })).StatusCode);
             Assert.Equal(829.50m, Assert.Single((await client.GetFromJsonAsync<JsonElement[]>("wallets"))!).GetProperty("currentBalance").GetDecimal());
             (await client.DeleteAsync($"transactions/{saved}")).EnsureSuccessStatusCode();
