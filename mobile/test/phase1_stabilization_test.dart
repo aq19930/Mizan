@@ -817,4 +817,102 @@ void main() {
       expect(legit['kind'], 'PURCHASE');
     });
   });
+
+  group('1.17 Stabilization Edge Cases — Legacy 21:00 Dates & Frozen Retry Payload', () {
+    test('CommitmentModel resolves legacy unmarked 21:00 UTC nextDueDate to the next Riyadh day', () {
+      final mar1Legacy = CommitmentModel.fromJson({
+        'id': 'c-legacy-1',
+        'title': 'Legacy March 1 Bill',
+        'nextDueDate': '2027-02-28T21:00:00',
+        'dueDate': '2027-02-28T21:00:00Z',
+      });
+      expect(RiyadhDate.formatIsoDateOnly(mar1Legacy.nextDueDate), '2027-03-01');
+      expect(RiyadhDate.formatIsoDateOnly(mar1Legacy.dueDate), '2027-03-01');
+
+      final jan1Legacy = CommitmentModel.fromJson({
+        'id': 'c-legacy-2',
+        'title': 'Legacy New Year Bill',
+        'nextDueDate': '2027-12-31T21:00:00',
+      });
+      expect(RiyadhDate.formatIsoDateOnly(jan1Legacy.nextDueDate), '2028-01-01');
+
+      final newFormat = CommitmentModel.fromJson({
+        'id': 'c-new-1',
+        'title': 'New Format Bill',
+        'nextDueDate': '2027-03-01T00:00:00',
+      });
+      expect(RiyadhDate.formatIsoDateOnly(newFormat.nextDueDate), '2027-03-01');
+    });
+
+    testWidgets('AddTransactionScreen freezes full POST body on lost-reply retry even if /categories fails later', (tester) async {
+      usePhoneViewport(tester);
+      final postedBodies = <Map<String, dynamic>>[];
+      var failPostOnce = true;
+      var categoriesDown = false;
+
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (o, h) {
+              if (o.path == '/wallets') {
+                return h.resolve(
+                  Response(requestOptions: o, statusCode: 200, data: [{'id': 'w-1'}]),
+                );
+              }
+              if (o.path == '/categories') {
+                if (categoriesDown) {
+                  return h.reject(DioException(requestOptions: o));
+                }
+                return h.resolve(
+                  Response(requestOptions: o, statusCode: 200, data: [{'id': 'c-food', 'key': 'food'}]),
+                );
+              }
+              if (o.path == '/transactions' && o.method == 'POST') {
+                postedBodies.add(Map<String, dynamic>.from(o.data as Map));
+                if (failPostOnce) {
+                  failPostOnce = false;
+                  return h.reject(
+                    DioException(requestOptions: o, type: DioExceptionType.receiveTimeout),
+                  );
+                }
+                return h.resolve(Response(requestOptions: o, statusCode: 201, data: {'id': 'tx-1'}));
+              }
+              return h.resolve(Response(requestOptions: o, statusCode: 200, data: []));
+            },
+          ),
+        );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [dioProvider.overrideWithValue(dio)],
+          child: const MaterialApp(
+            locale: Locale('en'),
+            supportedLocales: [Locale('ar'), Locale('en')],
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            home: AddTransactionScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField).at(0), '120.50');
+      await tester.enterText(find.byType(TextField).at(1), 'Synthetic Shop');
+      final saveBtn = find.text('Save');
+      await tester.ensureVisible(saveBtn);
+      await tester.tap(saveBtn);
+      await tester.pumpAndSettle();
+
+      expect(postedBodies.length, 1);
+      expect(postedBodies.first['categoryId'], 'c-food');
+
+      // Simulate /categories becoming unavailable before retry.
+      categoriesDown = true;
+      await tester.ensureVisible(saveBtn);
+      await tester.tap(saveBtn);
+      await tester.pumpAndSettle();
+
+      expect(postedBodies.length, 2);
+      expect(postedBodies[1], equals(postedBodies[0]));
+    });
+  });
 }

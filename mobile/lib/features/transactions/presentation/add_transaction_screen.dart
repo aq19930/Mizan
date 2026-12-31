@@ -35,6 +35,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
   String? _errorMessage;
   String? _draftReferenceNumber;
   String? _draftTransactionDateIso;
+  Map<String, dynamic>? _frozenDraftPayload;
 
   static int _draftSequence = 0;
 
@@ -60,11 +61,12 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
     super.dispose();
   }
 
-  /// Invalidates both the draft idempotency reference and transaction timestamp
-  /// whenever any user-editable field in the draft changes (FIN-018).
+  /// Invalidates the frozen POST payload, draft idempotency reference, and
+  /// transaction timestamp whenever any user-editable field changes (FIN-018).
   void _invalidateDraftIdentity() {
     _draftReferenceNumber = null;
     _draftTransactionDateIso = null;
+    _frozenDraftPayload = null;
     if (_isConflictState) {
       setState(() {
         _isConflictState = false;
@@ -188,25 +190,30 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
 
     try {
       final dio = ref.read(dioProvider);
-      final walletId = await _resolvePrimaryWalletId(dio);
-      if (walletId == null) {
-        if (!mounted) return;
-        setState(() {
-          _isLoading = false;
-          _errorMessage = isArabic
-              ? 'لا توجد محفظة نشطة مرتبطة بحسابك لحفظ العملية.'
-              : 'No active wallet found for your account.';
-        });
-        return;
-      }
+      Map<String, dynamic> payload;
+      if (_frozenDraftPayload != null) {
+        // Reuse the exact frozen POST payload across lost-reply retries so
+        // referenceNumber, transactionDate, walletId, and categoryId remain
+        // byte-for-byte identical even if auxiliary endpoints fail later.
+        payload = Map<String, dynamic>.from(_frozenDraftPayload!);
+      } else {
+        final walletId = await _resolvePrimaryWalletId(dio);
+        if (walletId == null) {
+          if (!mounted) return;
+          setState(() {
+            _isLoading = false;
+            _errorMessage = isArabic
+                ? 'لا توجد محفظة نشطة مرتبطة بحسابك لحفظ العملية.'
+                : 'No active wallet found for your account.';
+          });
+          return;
+        }
 
-      final categoryId = await _resolveCategoryId(dio, _selectedCategory);
-      final identity = _ensureDraftIdentity();
-      final notes = _notesController.text.trim();
+        final categoryId = await _resolveCategoryId(dio, _selectedCategory);
+        final identity = _ensureDraftIdentity();
+        final notes = _notesController.text.trim();
 
-      await dio.post(
-        '/transactions',
-        data: {
+        payload = <String, dynamic>{
           'walletId': walletId,
           'transactionType': _transactionType,
           'amount': SarMoney.toApiJsonNumber(amountMinor),
@@ -216,11 +223,15 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
           'transactionDate': identity.transactionDateIso,
           if (notes.isNotEmpty) 'notes': notes,
           'referenceNumber': identity.referenceNumber,
-        },
-      );
+        };
+        _frozenDraftPayload = Map<String, dynamic>.from(payload);
+      }
+
+      await dio.post('/transactions', data: payload);
 
       _draftReferenceNumber = null;
       _draftTransactionDateIso = null;
+      _frozenDraftPayload = null;
       ref.invalidate(walletsProvider);
       ref.invalidate(transactionsProvider);
       ref.invalidate(dashboardProvider);
@@ -290,6 +301,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                                 _isConflictState = false;
                                 _draftReferenceNumber = null;
                                 _draftTransactionDateIso = null;
+                                _frozenDraftPayload = null;
                               });
                             },
                     ),
@@ -312,6 +324,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                                 _isConflictState = false;
                                 _draftReferenceNumber = null;
                                 _draftTransactionDateIso = null;
+                                _frozenDraftPayload = null;
                               });
                             },
                     ),
@@ -465,6 +478,7 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
                                 _errorMessage = null;
                                 _draftReferenceNumber = null;
                                 _draftTransactionDateIso = null;
+                                _frozenDraftPayload = null;
                               });
                             }
                           },

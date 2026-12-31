@@ -42,30 +42,38 @@ class RiyadhDate {
   }
 
   /// Parses server-returned commitment/occurrence dates safely into UTC midnight
-  /// for the exact calendar day, guarding against server timestamps that omit
-  /// the trailing `Z` UTC marker (FIN-014/FIN-019).
+  /// for the exact Riyadh calendar day, guarding against both:
+  /// - unmarked UTC midnight timestamps lacking `Z` (FIN-014/FIN-019), e.g.
+  ///   `2027-03-01T00:00:00` -> `2027-03-01`, and
+  /// - legacy rows saved as Riyadh midnight in UTC (`21:00:00` of the previous
+  ///   UTC day, with or without `Z`), e.g. `2027-02-28T21:00:00` -> `2027-03-01`.
   static DateTime parseCalendarDay(String? raw, {DateTime? fallback}) {
     final text = raw?.trim() ?? '';
     if (text.isEmpty) {
       return calendarDayAsUtcMidnight(fallback ?? todayInRiyadh());
     }
 
-    // Extract explicit ISO calendar date prefix `YYYY-MM-DD` when present and
-    // either date-only, UTC (`Z`), or unmarked timestamp (no offset).
-    final dateOnlyOrUnmarked = RegExp(
-      r'^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z)?)?$',
-      caseSensitive: false,
-    ).firstMatch(text);
-    if (dateOnlyOrUnmarked != null) {
-      final year = int.parse(dateOnlyOrUnmarked.group(1)!);
-      final month = int.parse(dateOnlyOrUnmarked.group(2)!);
-      final day = int.parse(dateOnlyOrUnmarked.group(3)!);
-      return DateTime.utc(year, month, day);
+    // Pure date-only string `YYYY-MM-DD` already represents the civil day.
+    final dateOnly = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(text);
+    if (dateOnly != null) {
+      return DateTime.utc(
+        int.parse(dateOnly.group(1)!),
+        int.parse(dateOnly.group(2)!),
+        int.parse(dateOnly.group(3)!),
+      );
     }
 
-    // For timestamps carrying an explicit timezone offset (e.g. `+03:00`),
-    // convert to Riyadh civil day.
-    final parsed = DateTime.tryParse(text);
+    // Any timestamp (Z-marked, explicit offset, or unmarked UTC like
+    // `2027-03-01T00:00:00` or legacy `2027-02-28T21:00:00`) resolves via UTC
+    // to its Riyadh civil day:
+    // - `YYYY-MM-DDT00:00:00[Z]` + 3h = `YYYY-MM-DD 03:00` -> same day
+    // - `YYYY-MM-DDT21:00:00[Z]` + 3h = next day `00:00`   -> Riyadh next day
+    final hasExplicitZone = RegExp(
+      r'(?:Z|[+-]\d{2}:?\d{2})$',
+      caseSensitive: false,
+    ).hasMatch(text);
+    final normalized = hasExplicitZone ? text : '${text}Z';
+    final parsed = DateTime.tryParse(normalized) ?? DateTime.tryParse(text);
     if (parsed != null) {
       return fromInstantToRiyadhDayUtc(parsed);
     }
